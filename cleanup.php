@@ -6,7 +6,7 @@ require_once($CFG->dirroot . '/course/lib.php');
 require_once($CFG->dirroot . '/admin/tool/recyclebin/classes/category_bin.php');
 
 
-function cleanup_course(int $courseid): array
+function cleanup_course(int $courseid, string $temporarybackup): array
 {
     global $DB;
 
@@ -122,7 +122,7 @@ function cleanup_course(int $courseid): array
 
         $logs[] = 'Course permanently deleted from Category Recycle Bin.';
             
-        $temp_cleanup = cleanup_coursemigrator_temp();
+        $temp_cleanup = cleanup_coursemigrator_temp($temporarybackup);
 
         $logs = array_merge(
             $logs,
@@ -179,78 +179,10 @@ function cleanup_course(int $courseid): array
     }
 }
 
-function cleanup_coursemigrator_temp(): array
-{
-    global $CFG;
-
-    $tempdir = $CFG->dataroot . '/temp/coursemigrator';
-
-    $logs = [];
-    $deleted = 0;
-    $failed = 0;
-
-    if (!is_dir($tempdir)) {
-        return [
-            'success' => true,
-            'message' => 'Course Migrator temporary folder does not exist. Nothing to clean.',
-            'logs' => [
-                'Temporary folder not found: ' . $tempdir
-            ]
-        ];
-    }
-
-    $files = glob($tempdir . '/*');
-
-    if ($files === false) {
-        return [
-            'success' => false,
-            'message' => 'Unable to read Course Migrator temporary folder.',
-            'logs' => [
-                'Unable to read: ' . $tempdir
-            ]
-        ];
-    }
-
-    foreach ($files as $file) {
-
-        // Only delete MBZ and JSON files.
-        if (
-            is_file($file) &&
-            in_array(
-                strtolower(pathinfo($file, PATHINFO_EXTENSION)),
-                ['mbz', 'json'],
-                true
-            )
-        ) {
-            if (@unlink($file)) {
-                $deleted++;
-
-                $logs[] =
-                    'Deleted temporary file: ' . basename($file);
-            } else {
-                $failed++;
-
-                $logs[] =
-                    'Failed to delete temporary file: ' . basename($file);
-            }
-        }
-    }
-
-    if ($failed > 0) {
-        return [
-            'success' => false,
-            'message' => 'Temporary MBZ/JSON cleanup completed with some failures.',
-            'logs' => $logs
-        ];
-    }
-
-    $logs[] =
-        "Temporary cleanup completed. {$deleted} MBZ/JSON file(s) deleted.";
-
+function cleanup_coursemigrator_temp(string $temporarybackup): array {
+    $success = !file_exists($temporarybackup) || @unlink($temporarybackup);
     return [
-        'success' => true,
-        'message' =>
-            "Temporary cleanup completed successfully. {$deleted} MBZ/JSON file(s) deleted.",
-        'logs' => $logs
+        'success' => $success,
+        'logs' => [$success ? 'Temporary backup removed.' : 'Could not remove the temporary backup.'],
     ];
 }
