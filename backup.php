@@ -18,6 +18,7 @@
  */
 
 use local_coursemigrator_origin\access;
+use local_coursemigrator_origin\sftp_transport;
 
 require_once(__DIR__ . '/../../config.php');
 require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
@@ -56,6 +57,7 @@ if (trim($receive_token) === '' || preg_match('/[\r\n]/', $receive_token)) {
 $logs = [];
 $migrationid = 0;
 $backupcreated = false;
+$transfer = null;
 
 $courseid = required_param('courseid', PARAM_INT);
 $migrationid = required_param('migrationid', PARAM_INT);
@@ -77,6 +79,7 @@ require_capability(
 $bc = null;
 
 try {
+    $transport = new sftp_transport($CFG->local_coursemigrator_origin_sftp ?? []);
 
     /*
      * Create a normal/general Moodle course backup.
@@ -450,30 +453,22 @@ try {
     
     
     // ---------------------------------------------------------
-    // Send MBZ + metadata to destination server
+    // Send file bytes over SFTP. HTTPS receives only the metadata and transfer descriptor.
     // ---------------------------------------------------------
-    
+    $transfer = $transport->upload($filepath);
+    $metadata['transfer'] = ['protocol' => 'sftp'] + $transfer;
+    $postfields = http_build_query([
+        'metadata' => json_encode($metadata, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+    ], '', '&', PHP_QUERY_RFC3986);
+
     $ch = curl_init($destination_url);
-    
-    $postfields = [
-        'mbz' => new CURLFile(
-            $filepath,
-            'application/octet-stream',
-            $filename
-        ),
-    
-        'metadata' => json_encode(
-            $metadata,
-            JSON_UNESCAPED_SLASHES
-        ),
-    ];
-    
     curl_setopt_array($ch, [
         CURLOPT_POST => true,
     
         CURLOPT_POSTFIELDS => $postfields,
     
         CURLOPT_HTTPHEADER => [
+            'Content-Type: application/x-www-form-urlencoded',
             'X-Course-Migrator-Token: ' . $receive_token
         ],
     
@@ -548,6 +543,7 @@ try {
         (int)($verification['courseid'] ?? 0);
     
     $verification_success =
+        ($destination_result['transfer_id'] ?? null) === $transfer['id'] &&
         !empty($verification['success']) &&
         !empty($verification['restore_completed']) &&
         !empty($verification['course_exists']) &&
@@ -787,6 +783,9 @@ try {
     http_response_code(500);
 
     $message = $e->getMessage();
+    if ($transfer !== null) {
+        $message .= ' SFTP transfer ID: ' . $transfer['id'] . '.';
+    }
 
     if (!empty($migrationid)) {
         try {

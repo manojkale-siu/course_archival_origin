@@ -1,6 +1,6 @@
 # Course Archival and Cleanup Manager Origin
 
-`coursemigrator_origin` is a Moodle 4.0.6+ local plugin for institute LMS sites. It sends backups to the existing R-LMS receiver at `https://lmsarchive.siu.edu.in/local/coursemigrator/receive.php`.
+`coursemigrator_origin` is a Moodle 4.0.6+ local plugin for institute LMS sites. It sends Moodle backups over SFTP and posts migration metadata to the R-LMS receiver at `https://lmsarchive.siu.edu.in/local/coursemigrator/receive.php`.
 
 ## Install on an institute LMS
 
@@ -33,3 +33,30 @@ php admin/cli/scheduled_task.php --execute='\local_coursemigrator_origin\task\us
 ```
 
 The regular Moodle CLI cron does not use the browser launcher. Check the task's **Last run** and **Logs** in Scheduled tasks to verify execution.
+
+## SFTP migration setup
+
+Origin uses bundled phpseclib 4.0.4 for file transfer. The Origin web runtime must use 64-bit PHP 8.1 or later on a Moodle version that supports that PHP runtime. Configure the following in the Origin Moodle `config.php` before its `lib/setup.php` include. Use the dedicated institute account, keep the private key outside the web root, and obtain the Destination host-key fingerprint from the server administrator.
+
+```php
+$CFG->local_coursemigrator_origin_sftp = [
+    'host' => 'ARCHIVE_SSH_HOST',
+    'port' => 22,
+    'username' => 'INSTITUTE_SFTP_ACCOUNT',
+    'keypath' => '/private/path/to/origin_sftp_key',
+    'hostfingerprint' => 'SHA256:REPLACE_WITH_VERIFIED_OPENSSH_FINGERPRINT',
+    'directory' => '/incoming',
+    'timeout' => 3600,
+    // Optional if the supplied fingerprint belongs to a specific host key type.
+    // 'hostkeyalgorithm' => 'ecdsa-sha2-nistp256',
+    // Optional for an encrypted private key. Read the passphrase from a server-side secret.
+    // 'passphrase' => getenv('COURSEMIGRATOR_SFTP_PASSPHRASE'),
+];
+```
+
+**Deployment dependency.** The checked-in Destination receiver only supports multipart uploads. Deploy a Destination receiver that implements this contract before installing this Origin version for migrations.
+
+- Origin uploads a uniquely named `<id>.part` file to its SFTP inbox and renames it to `<id>.mbz` after checking the remote byte count.
+- The existing HTTPS endpoint receives an `application/x-www-form-urlencoded` POST containing only the `metadata` JSON field. The current HTTPS authentication header and course metadata are retained. The JSON includes `transfer` with `protocol: "sftp"`, `id` (32 lowercase hex characters), `size` (bytes), and `sha256` (64 lowercase hex characters).
+- Destination must map the authenticated Origin to its own inbox. Resolve the path from that inbox and validated ID, check the file size and SHA-256 digest, and make repeat requests for the same ID idempotent. Return the existing verification result and echo the accepted ID in `data.transfer_id`. Origin requires that matching ID and successful restore verification before cleanup.
+- A failed or interrupted transfer can leave a staging file behind. Destination should retain completed files when a response might have been lost and expire abandoned staging files according to its operational policy. Upload and restore are still part of the synchronous migration flow. FPM, web server and proxy timeouts can still affect the request.
