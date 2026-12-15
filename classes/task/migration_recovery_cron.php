@@ -3,6 +3,7 @@
 
 namespace local_coursemigrator_origin\task;
 
+use local_coursemigrator_origin\migration_queue;
 use local_coursemigrator_origin\migration_recovery;
 
 defined('MOODLE_INTERNAL') || die();
@@ -14,6 +15,29 @@ final class migration_recovery_cron extends \core\task\scheduled_task {
 
     public function execute(): void {
         global $DB;
+
+        $pending = $DB->get_records_select(
+            'course_migrator',
+            'backup_status = :backup AND destination_status = :destination AND verification_status = :verification'
+                . ' AND (mbz_filename IS NULL OR mbz_filename = :filename)'
+                . ' AND source_snapshot IS NULL AND (destination_course_id IS NULL OR destination_course_id = 0)'
+                . ' AND updated_at < :cutoff',
+            ['backup' => 'pending', 'destination' => 'pending', 'verification' => 'pending',
+                'filename' => '', 'cutoff' => time() - HOURSECS],
+            'updated_at ASC, id ASC',
+            'id',
+            0,
+            20
+        );
+        foreach ($pending as $record) {
+            try {
+                if (migration_queue::resume_pending((int)$record->id)) {
+                    mtrace('Queued pending backup for migration ' . $record->id . '.');
+                }
+            } catch (\Exception $e) {
+                mtrace('Could not queue migration ' . $record->id . ': ' . $e->getMessage());
+            }
+        }
 
         $conditions = ['destination_status = :pendingfilter'];
         $params = ['success' => 'success', 'pending' => 'pending', 'pendingfilter' => 'pending', 'failed' => 'failed'];

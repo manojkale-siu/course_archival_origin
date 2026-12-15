@@ -60,6 +60,7 @@ final class migration_queue {
                         'source_course_id' => $courseid,
                         'source_course_fullname' => $course->fullname,
                         'source_course_shortname' => $course->shortname,
+                        'backup_requested_by' => $userid,
                         'backup_message' => 'Migration queued for background processing.',
                         'created_at' => time(),
                         'updated_at' => time(),
@@ -69,6 +70,7 @@ final class migration_queue {
                     $DB->update_record('course_migrator', [
                         'id' => $id,
                         'backup_status' => 'pending',
+                        'backup_requested_by' => $userid,
                         'backup_message' => 'Migration queued for background processing.',
                         'updated_at' => time(),
                     ]);
@@ -86,5 +88,81 @@ final class migration_queue {
         } finally {
             $lock->release();
         }
+    }
+
+    /** Resume an interrupted pending backup without duplicating an existing ad hoc job. */
+    public static function resume_pending(int $migrationid): bool {
+        global $DB;
+
+        $initial = $DB->get_record('course_migrator', ['id' => $migrationid], 'id,source_course_id');
+        if (!$initial) {
+            return false;
+        }
+        $courseid = (int)$initial->source_course_id;
+        $lock = self::lock($courseid);
+        if (!$lock) {
+            return false;
+        }
+        try {
+            $records = $DB->get_records('course_migrator', ['source_course_id' => $courseid], 'id DESC', '*', 0, 1);
+            $record = reset($records);
+            if (!$record || (int)$record->id !== $migrationid || $record->backup_status !== 'pending'
+                    || $record->destination_status !== 'pending' || $record->verification_status !== 'pending'
+                    || !empty($record->destination_course_id) || !empty($record->mbz_filename)
+                    || !empty($record->source_snapshot)
+                    || (int)$record->updated_at > time() - HOURSECS) {
+                return false;
+            }
+
+            $task = new migrate_course();
+            $task->set_custom_data(['migrationid' => $migrationid, 'courseid' => $courseid]);
+            // Check across users, including jobs queued before requester tracking was added.
+            $customdata = $DB->sql_compare_text('customdata', 255);
+            if ($DB->record_exists_select('task_adhoc', "classname = :classname AND $customdata = :payload", [
+                'classname' => '\\' . migrate_course::class,
+                'payload' => $task->get_custom_data_as_string(),
+            ])) {
+                return false;
+            }
+
+            $userid = (int)$record->backup_requested_by;
+            if (!$userid && in_array($record->backup_message, [
+                'Migration queued for background processing.',
+                'Original requester is unknown. Requeue this course from Migration.',
+            ], true)) {
+                self::pending_note($migrationid, 'Original requester is unknown. Requeue this course from Migration.');
+                return false;
+            }
+            // Legacy report rows predate requester tracking and are resumed by an authorized cron operator.
+            $userid = $userid ?: (int)get_admin()->id;
+            $user = $DB->get_record('user', ['id' => $userid, 'deleted' => 0, 'suspended' => 0], 'id');
+            $course = $DB->get_record('course', ['id' => $courseid], 'id,category');
+            if (!$user || !$course || !self::approved($course)
+                    || !has_capability('moodle/backup:backupcourse', \context_course::instance($courseid), $userid)) {
+                self::pending_note($migrationid, 'Pending backup could not be queued. Check the course approval and requester permissions.');
+                return false;
+            }
+
+            $task->set_userid($userid);
+            \core\task\manager::queue_adhoc_task($task, true);
+            $DB->update_record('course_migrator', [
+                'id' => $migrationid,
+                'backup_requested_by' => $userid,
+                'backup_message' => 'Pending backup queued by migration recovery.',
+                'updated_at' => time(),
+            ]);
+            return true;
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private static function pending_note(int $migrationid, string $message): void {
+        global $DB;
+        $DB->update_record('course_migrator', [
+            'id' => $migrationid,
+            'backup_message' => $message,
+            'updated_at' => time(),
+        ]);
     }
 }

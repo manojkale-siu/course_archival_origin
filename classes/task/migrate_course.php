@@ -22,7 +22,8 @@ final class migrate_course extends \core\task\adhoc_task {
 
         try {
             $record = $DB->get_record('course_migrator', ['id' => $migrationid, 'source_course_id' => $courseid]);
-            if (!$record || $record->backup_status === 'success') {
+            if (!$record || $record->backup_status !== 'pending' || $record->destination_status !== 'pending'
+                    || !empty($record->backup_requested_by) && (int)$record->backup_requested_by !== (int)$this->get_userid()) {
                 return;
             }
 

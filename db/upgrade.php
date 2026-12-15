@@ -34,5 +34,15 @@ function xmldb_local_coursemigrator_origin_upgrade(int $oldversion): bool {
         }
         upgrade_plugin_savepoint(true, 2026112304, 'local', 'coursemigrator_origin');
     }
+    if ($oldversion < 2026121502) {
+        global $DB;
+        $manager = $DB->get_manager();
+        $table = new xmldb_table('course_migrator');
+        $field = new xmldb_field('backup_requested_by', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'backup_message');
+        if (!$manager->field_exists($table, $field)) {
+            $manager->add_field($table, $field);
+        }
+        upgrade_plugin_savepoint(true, 2026121502, 'local', 'coursemigrator_origin');
+    }
     return true;
 }
