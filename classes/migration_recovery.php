@@ -73,6 +73,14 @@ final class migration_recovery {
                 return;
             }
 
+            if ($DB->record_exists('course_migrator', [
+                'source_course_id' => $record->source_course_id,
+                'destination_status' => 'success',
+            ])) {
+                self::note($migrationid, 'A different Origin migration already restored this course. Review the report.');
+                return;
+            }
+
             $course = $DB->get_record('course', ['id' => $record->source_course_id], 'id,category');
             if (!$course || !migration_queue::approved($course)) {
                 throw new \RuntimeException('The original course is unavailable or its approval was revoked.');

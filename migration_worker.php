@@ -593,7 +593,9 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
         return [
             'success' => true,
 
-            'message' => 'Backup created, transferred, restored, verified, and origin cleanup completed successfully.',
+            'message' => $origin_cleanup_status === 'success'
+                ? 'Backup transferred and verified. Origin cleanup completed.'
+                : 'Backup transferred and verified. Check the report for Origin cleanup errors.',
 
             'courseid' => $courseid,
 
