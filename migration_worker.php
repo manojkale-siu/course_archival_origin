@@ -15,6 +15,7 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
 
     $backupcreated = false;
     $transfer = null;
+    $filepath = null;
 
 
 
@@ -724,6 +725,9 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
         ];
 
     } finally {
+        if ($filepath !== null && is_file($filepath)) {
+            @unlink($filepath);
+        }
 
         if ($bc) {
             $bc->destroy();

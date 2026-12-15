@@ -60,3 +60,11 @@ $CFG->local_coursemigrator_origin_sftp = [
 - The existing HTTPS endpoint receives an `application/x-www-form-urlencoded` POST containing only the `metadata` JSON field. The current HTTPS authentication header and course metadata are retained. The JSON includes `transfer` with `protocol: "sftp"`, `id` (32 lowercase hex characters), `size` (bytes), and `sha256` (64 lowercase hex characters).
 - Destination must map the authenticated Origin to its own inbox. Resolve the path from that inbox and validated ID, check the file size and SHA-256 digest, and make repeat requests for the same ID idempotent. Return the existing verification result and echo the accepted ID in `data.transfer_id`. Origin requires that matching ID and successful restore verification before cleanup.
 - A failed or interrupted transfer can leave a staging file behind. Destination should retain completed files when a response might have been lost and expire abandoned staging files according to its operational policy. Upload and restore are still part of the synchronous migration flow. FPM, web server and proxy timeouts can still affect the request.
+
+## Background migration and recovery
+
+Course selection queues one Moodle ad hoc task per approved course. The task collects statistics and runs the existing backup, transfer and cleanup flow under the requesting user's permissions. Check **Migration Report** for progress.
+
+**Recover course migrations** runs daily at 11:00 AM in Moodle's server timezone and queues up to 20 saved-backup recovery jobs per run. Missing-file errors use the recorded Moodle backup. A shortname collision retries with the institute shortname appended on Destination only. Origin uses the Moodle site shortname unless you set `$CFG->local_coursemigrator_origin_institute_shortname` in its configuration.
+
+A 504 or connection timeout triggers an authenticated status check with Destination. The task updates Origin when Destination verifies the matching restore. It does not resend a timed-out upload with an unknown outcome or delete an Origin course as part of recovery. The report records unresolved cases for review. Deploy the Destination status endpoint first and use the same Origin mapping and HTTPS token as for SFTP transfers.
