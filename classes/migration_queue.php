@@ -8,6 +8,26 @@ use local_coursemigrator_origin\task\migrate_course;
 defined('MOODLE_INTERNAL') || die();
 
 final class migration_queue {
+    public static function next_nightly_run(): int {
+        $zone = \core_date::get_server_timezone_object();
+        $now = new \DateTimeImmutable('now', $zone);
+        $run = $now->setTime(0, 5);
+        return ($run < $now ? $run->modify('+1 day') : $run)->getTimestamp();
+    }
+
+    public static function run_serially(callable $work): void {
+        $factory = \core\lock\lock_config::get_lock_factory('local_coursemigrator_origin');
+        $lock = $factory->get_lock('nightly_migration', 0);
+        if (!$lock) {
+            throw new \RuntimeException('Another Origin migration or cleanup is running. Moodle will retry this task.');
+        }
+        try {
+            $work();
+        } finally {
+            $lock->release();
+        }
+    }
+
     public static function lock(int $courseid) {
         $factory = \core\lock\lock_config::get_lock_factory('local_coursemigrator_origin');
         return $factory->get_lock('course_' . $courseid, 1);
@@ -79,6 +99,7 @@ final class migration_queue {
                 $task = new migrate_course();
                 $task->set_userid($userid);
                 $task->set_custom_data(['migrationid' => (int)$id, 'courseid' => $courseid]);
+                $task->set_next_run_time(self::next_nightly_run());
                 \core\task\manager::queue_adhoc_task($task, true);
                 $transaction->allow_commit();
             } catch (\Exception $e) {
@@ -106,11 +127,10 @@ final class migration_queue {
         try {
             $records = $DB->get_records('course_migrator', ['source_course_id' => $courseid], 'id DESC', '*', 0, 1);
             $record = reset($records);
-            if (!$record || (int)$record->id !== $migrationid || $record->backup_status !== 'pending'
+            if (!$record || (int)$record->id !== $migrationid || !in_array($record->backup_status, ['pending', 'failed'], true)
                     || $record->destination_status !== 'pending' || $record->verification_status !== 'pending'
                     || !empty($record->destination_course_id) || !empty($record->mbz_filename)
-                    || !empty($record->source_snapshot)
-                    || (int)$record->updated_at > time() - HOURSECS) {
+                    || !empty($record->source_snapshot)) {
                 return 'Skipped because the latest course record no longer meets the pending backup rules.';
             }
 
@@ -152,14 +172,21 @@ final class migration_queue {
             }
 
             $task->set_userid($userid);
-            \core\task\manager::queue_adhoc_task($task, true);
-            $DB->update_record('course_migrator', [
-                'id' => $migrationid,
-                'backup_requested_by' => $userid,
-                'backup_message' => 'Pending backup queued by migration recovery.',
-                'updated_at' => time(),
-            ]);
-            return 'Pending backup job queued for Moodle cron.';
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $DB->update_record('course_migrator', [
+                    'id' => $migrationid,
+                    'backup_status' => 'pending',
+                    'backup_requested_by' => $userid,
+                    'backup_message' => 'Backup retry queued by nightly migration recovery.',
+                    'updated_at' => time(),
+                ]);
+                \core\task\manager::queue_adhoc_task($task);
+                $transaction->allow_commit();
+            } catch (\Exception $e) {
+                $transaction->rollback($e);
+            }
+            return 'Backup retry queued for Moodle cron.';
         } finally {
             $lock->release();
         }

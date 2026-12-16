@@ -37,7 +37,7 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
     $bc = null;
 
     try {
-        $transport = new sftp_transport($CFG->local_coursemigrator_origin_sftp ?? []);
+        $transport = new sftp_transport(\local_coursemigrator_origin\migration_settings::sftp());
 
         /*
          * Create a normal/general Moodle course backup.

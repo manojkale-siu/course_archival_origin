@@ -27,21 +27,18 @@ final class migration_recovery_cron extends \core\task\scheduled_task {
     private function scan(migration_log $log): void {
         global $DB;
 
-        $log->write('Step 1. Looking for pending backups older than one hour with no saved backup or transfer.');
+        $log->write('Step 1. Looking for pending or failed backups with no saved backup or transfer.');
         $pending = $DB->get_records_select(
             'course_migrator',
-            'backup_status = :backup AND destination_status = :destination AND verification_status = :verification'
+            'backup_status IN (:backup, :failedbackup) AND destination_status = :destination AND verification_status = :verification'
                 . ' AND (mbz_filename IS NULL OR mbz_filename = :filename)'
-                . ' AND source_snapshot IS NULL AND (destination_course_id IS NULL OR destination_course_id = 0)'
-                . ' AND updated_at < :cutoff',
-            ['backup' => 'pending', 'destination' => 'pending', 'verification' => 'pending',
-                'filename' => '', 'cutoff' => time() - HOURSECS],
+                . ' AND source_snapshot IS NULL AND (destination_course_id IS NULL OR destination_course_id = 0)',
+            ['backup' => 'pending', 'failedbackup' => 'failed', 'destination' => 'pending', 'verification' => 'pending',
+                'filename' => ''],
             'updated_at ASC, id ASC',
-            'id, source_course_id',
-            0,
-            20
+            'id, source_course_id'
         );
-        $log->write('Pending backup candidates in this batch: ' . count($pending) . ' (limit 20).');
+        $log->write('Pending or failed backup candidates: ' . count($pending) . '.');
         foreach ($pending as $record) {
             $id = 'Migration ' . $record->id . ', course ' . $record->source_course_id;
             try {
@@ -52,20 +49,12 @@ final class migration_recovery_cron extends \core\task\scheduled_task {
         }
 
         $log->write('Step 2. Looking for saved backups that need Destination recovery.');
-        $conditions = ['destination_status = :pendingfilter'];
-        $params = ['success' => 'success', 'pending' => 'pending', 'pendingfilter' => 'pending', 'failed' => 'failed'];
-        foreach (['mbz file is missing', 'completed sftp backup is missing', 'already exists on the destination',
-            'http code: 504', 'http 504', 'gateway timeout', 'timed out'] as $index => $text) {
-            $error = "error$index";
-            $destination = "destination$index";
-            $conditions[] = $DB->sql_like('error_message', ':' . $error, false);
-            $conditions[] = $DB->sql_like('destination_message', ':' . $destination, false);
-            $params[$error] = $params[$destination] = '%' . $DB->sql_like_escape($text) . '%';
-        }
         $select = 'backup_status = :success AND destination_status IN (:pending, :failed)'
-            . ' AND mbz_filename IS NOT NULL AND (' . implode(' OR ', $conditions) . ')';
-        $records = $DB->get_records_select('course_migrator', $select, $params, 'updated_at ASC, id ASC', '*', 0, 20);
-        $log->write('Saved backup candidates in this batch: ' . count($records) . ' (limit 20).');
+            . ' AND mbz_filename IS NOT NULL AND mbz_filename <> :emptyfilename';
+        $records = $DB->get_records_select('course_migrator', $select,
+            ['success' => 'success', 'pending' => 'pending', 'failed' => 'failed', 'emptyfilename' => ''],
+            'updated_at ASC, id ASC', 'id, source_course_id, destination_status, destination_message, error_message');
+        $log->write('Saved backup candidates: ' . count($records) . '.');
         foreach ($records as $record) {
             $kind = migration_recovery::kind($record);
             if ($kind !== '') {

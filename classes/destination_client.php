@@ -18,7 +18,7 @@ final class destination_client {
     }
 
     private static function post(string $url, array $fields, int $timeout): array {
-        $token = \core\encryption::decrypt((string)get_config('local_coursemigrator_origin', 'receivetoken'));
+        $token = trim(\core\encryption::decrypt((string)get_config('local_coursemigrator_origin', 'receivetoken')));
         if (trim($token) === '' || preg_match('/[\r\n]/', $token)) {
             throw new \RuntimeException(get_string('missingreceivetoken', 'local_coursemigrator_origin'));
         }

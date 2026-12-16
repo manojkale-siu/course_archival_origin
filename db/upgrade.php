@@ -10,6 +10,8 @@ defined('MOODLE_INTERNAL') || die();
  * @return bool
  */
 function xmldb_local_coursemigrator_origin_upgrade(int $oldversion): bool {
+    global $DB;
+
     if ($oldversion < 2026112302) {
         \local_coursemigrator_origin\custom_menu::add();
         upgrade_plugin_savepoint(true, 2026112302, 'local', 'coursemigrator_origin');
@@ -35,7 +37,6 @@ function xmldb_local_coursemigrator_origin_upgrade(int $oldversion): bool {
         upgrade_plugin_savepoint(true, 2026112304, 'local', 'coursemigrator_origin');
     }
     if ($oldversion < 2026121502) {
-        global $DB;
         $manager = $DB->get_manager();
         $table = new xmldb_table('course_migrator');
         $field = new xmldb_field('backup_requested_by', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'backup_message');
@@ -43,6 +44,30 @@ function xmldb_local_coursemigrator_origin_upgrade(int $oldversion): bool {
             $manager->add_field($table, $field);
         }
         upgrade_plugin_savepoint(true, 2026121502, 'local', 'coursemigrator_origin');
+    }
+    if ($oldversion < 2026121601) {
+        foreach ([
+            \local_coursemigrator_origin\task\migration_recovery_cron::class,
+            \local_coursemigrator_origin\task\user_cleanup_cron::class,
+        ] as $classname) {
+            $task = \core\task\manager::get_scheduled_task($classname);
+            if ($task) {
+                $task->set_minute('5');
+                $task->set_hour('0');
+                $task->set_day('*');
+                $task->set_month('*');
+                $task->set_day_of_week('*');
+                \core\task\manager::configure_scheduled_task($task);
+            }
+        }
+        [$classes, $params] = $DB->get_in_or_equal([
+            '\\' . \local_coursemigrator_origin\task\migrate_course::class,
+            '\\' . \local_coursemigrator_origin\task\recover_migration::class,
+        ]);
+        $DB->set_field_select('task_adhoc', 'nextruntime',
+            \local_coursemigrator_origin\migration_queue::next_nightly_run(),
+            "classname $classes AND (timestarted IS NULL OR timestarted = 0)", $params);
+        upgrade_plugin_savepoint(true, 2026121601, 'local', 'coursemigrator_origin');
     }
     return true;
 }

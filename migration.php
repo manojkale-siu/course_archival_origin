@@ -509,7 +509,7 @@ require(['jquery'], function($) {
         Promise.all(requests).then(function(results) {
             const queued = results.filter(Boolean).length;
             const skipped = results.length - queued;
-            showMigrationAlert(queued + ' course(s) queued for background processing. Check the Migration Report for progress.'
+            showMigrationAlert(queued + ' course(s) queued for the next 12:05 AM run (server time). Check the Migration Report for progress.'
                 + (skipped ? ' ' + skipped + ' course(s) could not be queued.' : ''));
         }).finally(function() {
             button.prop('disabled', false);

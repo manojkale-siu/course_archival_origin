@@ -6,14 +6,17 @@ namespace local_coursemigrator_origin\task;
 defined('MOODLE_INTERNAL') || die();
 
 class user_cleanup_cron extends \core\task\scheduled_task {
-    /** @var string Path to the persistent cron log. */
-
+    private string $logfile;
 
     public function get_name(): string {
         return get_string('taskusercleanup', 'local_coursemigrator_origin');
     }
 
     public function execute(): void {
+        \local_coursemigrator_origin\migration_queue::run_serially(fn() => $this->execute_cleanup());
+    }
+
+    private function execute_cleanup(): void {
         $this->logfile = $this->get_log_file();
         $this->log('User cleanup cron run started.');
         try {

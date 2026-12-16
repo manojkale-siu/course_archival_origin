@@ -26,7 +26,6 @@ final class admin_setting_receiver_token extends \admin_setting_configpasswordun
             return get_string('invalidreceivetoken', 'local_coursemigrator_origin');
         }
 
-        $data = trim($data);
         if ($data === $this->get_setting()) {
             return '';
         }

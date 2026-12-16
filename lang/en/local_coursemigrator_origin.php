@@ -27,3 +27,26 @@ $string['cronrunnowwarning_desc'] = 'Moodle uses the PHP passthru function to la
 $string['processhelp'] = 'If you want to know more about this process or question first read this docs : <a href="https://drive.google.com/drive/folders/1X9lhv81lGm2sHeHkozCSNr0RYpl8B5DC?usp=sharing">Link (click here)</a>';
 
 $string['migrationrecoverytask'] = 'Recover course migrations';
+
+$string['sftpheading'] = 'Destination SFTP connection';
+$string['sftpheading_desc'] = 'Use the SSH details confirmed by the Destination administrator. Saved values take precedence over legacy settings in Moodle config.php.';
+$string['sftphost'] = 'SSH host';
+$string['sftphost_desc'] = 'Hostname or IP address of the Destination SSH server.';
+$string['sftpport'] = 'SSH port';
+$string['sftpport_desc'] = 'Use 0 to use port 22 or the legacy configured port.';
+$string['sftpusername'] = 'SSH username';
+$string['sftpusername_desc'] = 'Dedicated SFTP account for this Origin.';
+$string['sftpkeypath'] = 'Private key file path';
+$string['sftpkeypath_desc'] = 'Absolute path outside the web root. The Moodle cron user must be able to read the file.';
+$string['sftphostfingerprint'] = 'Destination SSH host fingerprint';
+$string['sftphostfingerprint_desc'] = 'Verified OpenSSH SHA256 fingerprint of the Destination server host key.';
+$string['sftpdirectory'] = 'Remote SFTP directory';
+$string['sftpdirectory_desc'] = 'Absolute inbox path as seen by the SFTP account, for example /incoming.';
+$string['sftptimeout'] = 'SFTP transfer timeout';
+$string['sftptimeout_desc'] = 'Transfer timeout in seconds. Use 0 to use 3600 seconds or the legacy configured timeout.';
+$string['sftphostkeyalgorithm'] = 'SSH host key algorithm';
+$string['sftphostkeyalgorithm_desc'] = 'Optional algorithm matching the pinned host key.';
+$string['sftppassphrase'] = 'SSH private key passphrase';
+$string['sftppassphrase_desc'] = 'Optional passphrase for an encrypted private key. Moodle stores this value encrypted.';
+$string['instituteshortname'] = 'Institute short name';
+$string['instituteshortname_desc'] = 'Suffix used for a Destination shortname collision. Defaults to the existing configuration or the Moodle site short name.';

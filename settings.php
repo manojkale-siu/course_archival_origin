@@ -30,6 +30,29 @@ if ($hassiteconfig) {
             get_string('usercleanupdryrun_desc', 'local_coursemigrator_origin'),
             1
         ));
+        $component = 'local_coursemigrator_origin';
+        $settings->add(new admin_setting_heading(
+            "$component/sftpheading",
+            get_string('sftpheading', $component),
+            get_string('sftpheading_desc', $component)
+        ));
+        foreach (['sftphost', 'sftpport', 'sftpusername', 'sftpkeypath', 'sftphostfingerprint',
+            'sftpdirectory', 'sftptimeout', 'sftphostkeyalgorithm', 'instituteshortname'] as $name) {
+            $numeric = in_array($name, ['sftpport', 'sftptimeout'], true);
+            $settings->add(new admin_setting_configtext(
+                "$component/$name",
+                get_string($name, $component),
+                get_string($name . '_desc', $component),
+                $numeric ? 0 : '',
+                $numeric ? PARAM_INT : PARAM_RAW_TRIMMED
+            ));
+        }
+        $settings->add(new \local_coursemigrator_origin\admin_setting_receiver_token(
+            "$component/sftppassphrase",
+            get_string('sftppassphrase', $component),
+            get_string('sftppassphrase_desc', $component),
+            ''
+        ));
     }
     $ADMIN->add('localplugins', $settings);
     $ADMIN->add('localplugins', new admin_externalpage(

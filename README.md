@@ -16,7 +16,7 @@ When switching from the standalone deployment, update links from `/attendance-re
 
 ## Scheduled user cleanup
 
-Moodle registers **Course Migrator user cleanup** automatically. The implementation is in `classes/task/user_cleanup_cron.php`. It runs daily at 11:00 AM in the Moodle server timezone through the standard Moodle cron. Find it under **Site administration → Server → Scheduled tasks**.
+Moodle registers **Course Migrator user cleanup** automatically. The implementation is in `classes/task/user_cleanup_cron.php`. It runs daily at 12:05 AM in the Moodle server timezone through the standard Moodle cron. Find it under **Site administration → Server → Scheduled tasks**.
 
 Each run appends timestamped entries to `logs/user_cleanup_cron.log` beside `public_html`. On layouts without a `public_html` ancestor, the task uses `logs` inside Moodle's data directory. The Moodle cron account needs write access to the log directory and file.
 
@@ -36,25 +36,9 @@ The regular Moodle CLI cron does not use the browser launcher. Check the task's 
 
 ## SFTP migration setup
 
-Origin uses bundled phpseclib 4.0.4 for file transfer. The Origin web runtime must use 64-bit PHP 8.1 or later on a Moodle version that supports that PHP runtime. Configure the following in the Origin Moodle `config.php` before its `lib/setup.php` include. Use the dedicated institute account, keep the private key outside the web root, and obtain the Destination host-key fingerprint from the server administrator.
+Origin uses bundled phpseclib 4.0.4 and requires 64-bit PHP 8.1 or later on a Moodle version that supports that PHP runtime. Open the plugin's **Settings** under **Site administration → Plugins → Plugins overview**. Enter the SSH host, port, username, private key file path, verified Destination SSH host fingerprint, and remote SFTP directory. The timeout, host key algorithm, encrypted key passphrase, and institute short name are optional. Store the private key outside the web root and make it readable by the Moodle cron account.
 
-```php
-$CFG->local_coursemigrator_origin_sftp = [
-    'host' => 'ARCHIVE_SSH_HOST',
-    'port' => 22,
-    'username' => 'INSTITUTE_SFTP_ACCOUNT',
-    'keypath' => '/private/path/to/origin_sftp_key',
-    'hostfingerprint' => 'SHA256:REPLACE_WITH_VERIFIED_OPENSSH_FINGERPRINT',
-    'directory' => '/incoming',
-    'timeout' => 3600,
-    // Optional if the supplied fingerprint belongs to a specific host key type.
-    // 'hostkeyalgorithm' => 'ecdsa-sha2-nistp256',
-    // Optional for an encrypted private key. Read the passphrase from a server-side secret.
-    // 'passphrase' => getenv('COURSEMIGRATOR_SFTP_PASSPHRASE'),
-];
-```
-
-**Deployment dependency.** The checked-in Destination receiver only supports multipart uploads. Deploy a Destination receiver that implements this contract before installing this Origin version for migrations.
+Saved connection settings take precedence over the legacy Moodle configuration. Blank settings fall back to existing config.php values when present. Destination v1.1.3 supports both SFTP and the reconciliation endpoint. Configure its per-Origin mapping with the matching Origin URL, HTTPS token, and server-side inbox path before running migrations.
 
 - Origin uploads a uniquely named `<id>.part` file to its SFTP inbox and renames it to `<id>.mbz` after checking the remote byte count.
 - The existing HTTPS endpoint receives an `application/x-www-form-urlencoded` POST containing only the `metadata` JSON field. The current HTTPS authentication header and course metadata are retained. The JSON includes `transfer` with `protocol: "sftp"`, `id` (32 lowercase hex characters), `size` (bytes), and `sha256` (64 lowercase hex characters).
@@ -63,8 +47,8 @@ $CFG->local_coursemigrator_origin_sftp = [
 
 ## Background migration and recovery
 
-Course selection queues one Moodle ad hoc task per approved course. The task collects statistics and runs the existing backup, transfer and cleanup flow under the requesting user's permissions. Check **Migration Report** for progress.
+Course selection queues one Moodle ad hoc task per approved course for the next 12:05 AM in Moodle's server timezone. Moodle cron processes the queue after it becomes due. Backup, recovery and user cleanup share an Origin lock so their work cannot overlap. The persistent migration log is logs/migration_recovery_cron.log beside public_html or under Moodle's data directory.
 
-**Recover course migrations** runs daily at 11:00 AM in Moodle's server timezone and queues up to 20 saved-backup recovery jobs per run. It also resumes up to 20 approved backups that have been pending for over an hour and have no existing backup, transfer or queued job. The task uses the saved requester when available. Legacy pending rows without a requester are checked under the cron administrator. User cleanup has its own scheduled task. Missing-file errors use the recorded Moodle backup. A shortname collision retries with the institute shortname appended on Destination only. Origin uses the Moodle site shortname unless you set `$CFG->local_coursemigrator_origin_institute_shortname` in its configuration.
+**Recover course migrations** runs daily at 12:05 AM. It queues eligible pending and failed backups without a saved file or transfer, including a backup that failed before creation because an SFTP setting was missing. Fix the settings and leave the course queued for the next recovery run. Existing queued jobs are reused. The task rechecks course approval and requester permissions before creating the backup. User cleanup has its own scheduled task at the same time.
 
-A 504 or connection timeout triggers an authenticated status check with Destination. The task updates Origin when Destination verifies the matching restore. It does not resend a timed-out upload with an unknown outcome or delete an Origin course as part of recovery. The report records unresolved cases for review. Deploy the Destination status endpoint first and use the same Origin mapping and HTTPS token as for SFTP transfers.
+For a saved backup with a pending or failed Destination status, the worker first checks the Destination receipt. It updates Origin when Destination verifies the matching backup and saved counts. Missing-file errors can reuse the saved backup. A shortname collision can retry with the institute short name appended on Destination. A verification failure, incomplete receipt, or uncertain restore remains available for review when Destination cannot confirm the outcome. Recovery retains the Origin course and avoids starting another restore when the previous outcome is uncertain.

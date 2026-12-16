@@ -18,11 +18,11 @@ final class migration_recovery {
                 && strpos($error, 'shortname') !== false) {
             return 'duplicate';
         }
-        return '';
+        return $record->destination_status === 'failed' ? 'reconcile' : '';
     }
 
     public static function run(int $migrationid): void {
-        global $CFG, $DB, $SITE;
+        global $CFG, $DB;
 
         $log = new migration_log("Saved backup migration $migrationid");
         $log->write('Ad hoc recovery job started.');
@@ -73,9 +73,13 @@ final class migration_recovery {
                 return;
             }
             // A stale pending record with no submitted transfer can safely reuse its saved backup.
-            $unsent = $record->destination_status === 'pending' && $transferid === '' && $state === 'not_found'
+            $unsent = $record->destination_status === 'pending' && $record->verification_status === 'pending'
+                && $transferid === '' && $state === 'not_found'
                 && (int)$record->updated_at < time() - HOURSECS;
-            if (($kind === 'reconcile' && !$unsent) || !in_array($state, ['not_found', 'failed'], true)) {
+            // A staging error occurred before the metadata request. Confirm there is no Destination receipt before retrying.
+            $stagingfailed = $transferid === '' && $state === 'not_found'
+                && preg_match('/SFTP could not (?:connect|verify|authenticate|upload|finalize)/i', (string)$record->error_message);
+            if (($kind === 'reconcile' && !$unsent && !$stagingfailed) || !in_array($state, ['not_found', 'failed'], true)) {
                 self::note($migrationid, 'Destination reconciliation: ' . ($status['state'] ?? 'unknown')
                     . '. No new upload or restore was started.');
                 $log->write('Waiting for reconciliation or manual review. No retry was sent.');
@@ -97,7 +101,7 @@ final class migration_recovery {
             }
             $shortname = $record->source_course_shortname;
             if ($kind === 'duplicate') {
-                $suffix = trim((string)($CFG->local_coursemigrator_origin_institute_shortname ?? $SITE->shortname));
+                $suffix = migration_settings::institute_shortname();
                 if ($suffix === '') {
                     throw new \RuntimeException('Set the institute short name before retrying a duplicate course.');
                 }
@@ -136,7 +140,7 @@ final class migration_recovery {
                 if (!$file->copy_content_to($localfile)) {
                     throw new \RuntimeException('Could not copy the saved Moodle backup.');
                 }
-                $transport = new sftp_transport($CFG->local_coursemigrator_origin_sftp ?? []);
+                $transport = new sftp_transport(migration_settings::sftp());
                 $log->write('Step 3. Uploading the saved backup by SFTP.');
                 $transfer = $transport->upload($localfile);
                 $payload = json_encode([

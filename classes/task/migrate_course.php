@@ -11,6 +11,10 @@ defined('MOODLE_INTERNAL') || die();
 
 final class migrate_course extends \core\task\adhoc_task {
     public function execute(): void {
+        migration_queue::run_serially(fn() => $this->process());
+    }
+
+    private function process(): void {
         global $DB;
 
         $data = $this->get_custom_data();
