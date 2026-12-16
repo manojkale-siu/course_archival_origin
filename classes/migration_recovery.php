@@ -24,12 +24,16 @@ final class migration_recovery {
     public static function run(int $migrationid): void {
         global $CFG, $DB, $SITE;
 
+        $log = new migration_log("Saved backup migration $migrationid");
+        $log->write('Ad hoc recovery job started.');
         $record = $DB->get_record('course_migrator', ['id' => $migrationid]);
         if (!$record) {
+            $log->write('Skipped because the migration record no longer exists.');
             return;
         }
         $lock = migration_queue::lock((int)$record->source_course_id);
         if (!$lock) {
+            $log->write('Course lock is busy. Moodle will retry the job.');
             throw new \RuntimeException('Course is being migrated by another task.');
         }
 
@@ -38,6 +42,7 @@ final class migration_recovery {
             $kind = self::kind($record);
             if ($kind === '' || $record->backup_status !== 'success' || $record->destination_status === 'success'
                     || empty($record->mbz_filename)) {
+                $log->write('Skipped because the saved backup or Destination status no longer qualifies.');
                 return;
             }
             $counts = json_decode((string)$record->course_metadata_json, true);
@@ -50,26 +55,30 @@ final class migration_recovery {
                 throw new \RuntimeException('The saved course statistics are incomplete. Review the original backup.');
             }
 
+            $log->write("Step 1. Checking Destination status for course {$record->source_course_id}. Recovery action: $kind.");
             $status = destination_client::status([
                 'source_url' => $CFG->wwwroot,
                 'source_course_id' => (int)$record->source_course_id,
                 'filename' => $record->mbz_filename,
                 'transfer_id' => $transferid,
             ]);
-            if (($status['state'] ?? '') === 'verified') {
+            $state = $status['state'] ?? 'unknown';
+            $log->write('Destination status: ' . $state . '.');
+            if ($state === 'verified') {
                 if (!self::counts_match($counts, $status['source_counts'] ?? null)) {
                     throw new \RuntimeException('Destination verified a different source statistics snapshot.');
                 }
                 self::complete($record, $status['course'] ?? []);
+                $log->write('Existing Destination restore verified. Updated the Origin report.');
                 return;
             }
-            $state = $status['state'] ?? '';
             // A stale pending record with no submitted transfer can safely reuse its saved backup.
             $unsent = $record->destination_status === 'pending' && $transferid === '' && $state === 'not_found'
                 && (int)$record->updated_at < time() - HOURSECS;
             if (($kind === 'reconcile' && !$unsent) || !in_array($state, ['not_found', 'failed'], true)) {
                 self::note($migrationid, 'Destination reconciliation: ' . ($status['state'] ?? 'unknown')
                     . '. No new upload or restore was started.');
+                $log->write('Waiting for reconciliation or manual review. No retry was sent.');
                 return;
             }
 
@@ -78,6 +87,7 @@ final class migration_recovery {
                 'destination_status' => 'success',
             ])) {
                 self::note($migrationid, 'A different Origin migration already restored this course. Review the report.');
+                $log->write('Skipped because another Origin migration already restored this course.');
                 return;
             }
 
@@ -96,11 +106,13 @@ final class migration_recovery {
                 $shortname = \core_text::substr($shortname, 0, 255 - \core_text::strlen($suffix)) . $suffix;
                 if (($snapshot['course']['shortname'] ?? null) === $shortname) {
                     self::note($migrationid, 'The suffixed shortname is already in use. Review the Destination course.');
+                    $log->write('Skipped because the institute-suffixed shortname is already in use.');
                     return;
                 }
             }
 
             $filename = $record->mbz_filename;
+            $log->write('Step 2. Locating the recorded backup in Moodle file storage.');
             $directory = make_request_directory();
             $localfile = $directory . DIRECTORY_SEPARATOR . 'recovery.mbz';
             $files = get_file_storage()->get_area_files(
@@ -125,6 +137,7 @@ final class migration_recovery {
                     throw new \RuntimeException('Could not copy the saved Moodle backup.');
                 }
                 $transport = new sftp_transport($CFG->local_coursemigrator_origin_sftp ?? []);
+                $log->write('Step 3. Uploading the saved backup by SFTP.');
                 $transfer = $transport->upload($localfile);
                 $payload = json_encode([
                     'source' => ['moodle_url' => $CFG->wwwroot, 'course_id' => (int)$course->id,
@@ -149,6 +162,7 @@ final class migration_recovery {
                     'updated_at' => time(),
                 ]);
                 try {
+                    $log->write('Step 4. SFTP upload completed. Submitting restore metadata over HTTPS.');
                     $result = destination_client::submit($payload)['response']['data'] ?? [];
                 } catch (\Throwable $e) {
                     $DB->update_record('course_migrator', [
@@ -165,9 +179,11 @@ final class migration_recovery {
                         || empty($verification['success']) || empty($verification['restore_completed'])
                         || empty($verification['course_exists'])) {
                     self::note($migrationid, 'Destination has not verified the recovered upload. Origin course retained.');
+                    $log->write('Destination verification is pending. See the Origin report.');
                     return;
                 }
                 self::complete($record, ($result['course'] ?? []) + ['id' => $verification['courseid'] ?? 0]);
+                $log->write('Destination restore verified. Updated the Origin report.');
             } finally {
                 if (is_file($localfile)) {
                     unlink($localfile);
@@ -175,9 +191,10 @@ final class migration_recovery {
             }
         } catch (\Throwable $e) {
             self::note($migrationid, $e->getMessage());
-            mtrace('Migration ' . $migrationid . ': ' . $e->getMessage());
+            $log->write('Recovery failed (' . get_class($e) . '). See the verification message in the Origin report.');
         } finally {
             $lock->release();
+            $log->write('Ad hoc recovery job ended.');
         }
     }
 

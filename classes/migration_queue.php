@@ -91,17 +91,17 @@ final class migration_queue {
     }
 
     /** Resume an interrupted pending backup without duplicating an existing ad hoc job. */
-    public static function resume_pending(int $migrationid): bool {
+    public static function resume_pending(int $migrationid): string {
         global $DB;
 
         $initial = $DB->get_record('course_migrator', ['id' => $migrationid], 'id,source_course_id');
         if (!$initial) {
-            return false;
+            return 'Skipped because the migration record no longer exists.';
         }
         $courseid = (int)$initial->source_course_id;
         $lock = self::lock($courseid);
         if (!$lock) {
-            return false;
+            return 'Skipped because another job holds the course lock.';
         }
         try {
             $records = $DB->get_records('course_migrator', ['source_course_id' => $courseid], 'id DESC', '*', 0, 1);
@@ -111,18 +111,26 @@ final class migration_queue {
                     || !empty($record->destination_course_id) || !empty($record->mbz_filename)
                     || !empty($record->source_snapshot)
                     || (int)$record->updated_at > time() - HOURSECS) {
-                return false;
+                return 'Skipped because the latest course record no longer meets the pending backup rules.';
             }
 
             $task = new migrate_course();
             $task->set_custom_data(['migrationid' => $migrationid, 'courseid' => $courseid]);
             // Check across users, including jobs queued before requester tracking was added.
             $customdata = $DB->sql_compare_text('customdata', 255);
-            if ($DB->record_exists_select('task_adhoc', "classname = :classname AND $customdata = :payload", [
-                'classname' => '\\' . migrate_course::class,
-                'payload' => $task->get_custom_data_as_string(),
-            ])) {
-                return false;
+            $queued = $DB->get_records_select(
+                'task_adhoc',
+                "classname = :classname AND $customdata = :payload",
+                ['classname' => '\\' . migrate_course::class, 'payload' => $task->get_custom_data_as_string()],
+                'nextruntime ASC, id ASC',
+                'id, nextruntime, timestarted',
+                0,
+                1
+            );
+            if ($job = reset($queued)) {
+                $state = $job->timestarted ? 'Task has a start time of ' . date('c', (int)$job->timestarted)
+                    : 'Task due since or scheduled for ' . date('c', (int)$job->nextruntime);
+                return "Backup job #{$job->id} already queued. $state.";
             }
 
             $userid = (int)$record->backup_requested_by;
@@ -131,7 +139,7 @@ final class migration_queue {
                 'Original requester is unknown. Requeue this course from Migration.',
             ], true)) {
                 self::pending_note($migrationid, 'Original requester is unknown. Requeue this course from Migration.');
-                return false;
+                return 'Skipped because the original requester is unknown. Requeue the course from Migration.';
             }
             // Legacy report rows predate requester tracking and are resumed by an authorized cron operator.
             $userid = $userid ?: (int)get_admin()->id;
@@ -140,7 +148,7 @@ final class migration_queue {
             if (!$user || !$course || !self::approved($course)
                     || !has_capability('moodle/backup:backupcourse', \context_course::instance($courseid), $userid)) {
                 self::pending_note($migrationid, 'Pending backup could not be queued. Check the course approval and requester permissions.');
-                return false;
+                return 'Skipped because the course, approval, or requester permissions failed validation.';
             }
 
             $task->set_userid($userid);
@@ -151,7 +159,7 @@ final class migration_queue {
                 'backup_message' => 'Pending backup queued by migration recovery.',
                 'updated_at' => time(),
             ]);
-            return true;
+            return 'Pending backup job queued for Moodle cron.';
         } finally {
             $lock->release();
         }
