@@ -84,16 +84,26 @@ final class sftp_transport {
             }
             unset($privatekey);
 
-            $stage = 'upload and verify the staged file size';
+            $stage = 'upload the staged file to ' . $this->config['directory'];
             $sftp->setTimeout($this->config['timeout']);
             $sftp->put($remote . '.part', $localfile, SFTP::SOURCE_LOCAL_FILE);
-            if ($sftp->filesize($remote . '.part') !== $size) {
-                throw new \RuntimeException('SFTP file size mismatch.');
+
+            $stage = 'verify the staged file size';
+            $sftp->clearStatCache();
+            $remotesize = $sftp->filesize($remote . '.part');
+            if ($remotesize !== $size) {
+                throw new \RuntimeException("Expected $size bytes, found $remotesize bytes.");
             }
 
             $stage = 'finalize the staged file';
             $sftp->rename($remote . '.part', $remote . '.mbz');
         } catch (\Throwable $e) {
+            if (str_starts_with($stage, 'upload') || $stage === 'verify the staged file size'
+                    || $stage === 'finalize the staged file') {
+                $detail = preg_replace('/[\x00-\x1f\x7f]/', ' ', $e->getMessage());
+                throw new \RuntimeException('SFTP could not ' . $stage . ' (transfer ' . $id . '). '
+                    . substr($detail, 0, 300), 0, $e);
+            }
             throw new \RuntimeException('SFTP could not ' . $stage . ' (transfer ' . $id . ').', 0, $e);
         } finally {
             $sftp->disconnect();
