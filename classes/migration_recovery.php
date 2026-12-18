@@ -8,7 +8,8 @@ defined('MOODLE_INTERNAL') || die();
 final class migration_recovery {
     public static function kind(\stdClass $record): string {
         $error = strtolower((string)($record->error_message ?: $record->destination_message));
-        if ($record->destination_status === 'pending' || preg_match('/http (?:code: |code )?504|gateway timeout|timed out/', $error)) {
+        if (in_array($record->destination_status, ['pending', 'success'], true)
+                || preg_match('/http (?:code: |code )?504|gateway timeout|timed out/', $error)) {
             return 'reconcile';
         }
         if (strpos($error, 'mbz file is missing') !== false || strpos($error, 'completed sftp backup is missing') !== false) {
@@ -40,7 +41,7 @@ final class migration_recovery {
         try {
             $record = $DB->get_record('course_migrator', ['id' => $migrationid], '*', MUST_EXIST);
             $kind = self::kind($record);
-            if ($kind === '' || $record->backup_status !== 'success' || $record->destination_status === 'success'
+            if ($kind === '' || $record->backup_status !== 'success' || $record->verification_status === 'success'
                     || empty($record->mbz_filename)) {
                 $log->write('Skipped because the saved backup or Destination status no longer qualifies.');
                 return;
@@ -69,7 +70,14 @@ final class migration_recovery {
                     throw new \RuntimeException('Destination verified a different source statistics snapshot.');
                 }
                 self::complete($record, $status['course'] ?? []);
+                sftp_transport::cleanup_acknowledged($transferid, $status);
                 $log->write('Existing Destination restore verified. Updated the Origin report.');
+                return;
+            }
+            if ($state === 'unverified' && !empty($status['course']['id'])
+                    && self::counts_match($counts, $status['source_counts'] ?? null)) {
+                self::record_unverified($migrationid, $status['course'], $status['mismatches'] ?? []);
+                $log->write('Destination restored the course. One or more verification checks failed.');
                 return;
             }
             // A stale pending record with no submitted transfer can safely reuse its saved backup.
@@ -180,13 +188,20 @@ final class migration_recovery {
                 }
                 $verification = $result['verification'] ?? [];
                 if (($result['transfer_id'] ?? null) !== $transfer['id']
-                        || empty($verification['success']) || empty($verification['restore_completed'])
+                        || empty($verification['restore_completed'])
                         || empty($verification['course_exists'])) {
                     self::note($migrationid, 'Destination has not verified the recovered upload. Origin course retained.');
                     $log->write('Destination verification is pending. See the Origin report.');
                     return;
                 }
-                self::complete($record, ($result['course'] ?? []) + ['id' => $verification['courseid'] ?? 0]);
+                $restored = ['id' => $verification['courseid'] ?? 0] + ($result['course'] ?? []);
+                if (empty($verification['success'])) {
+                    self::record_unverified($migrationid, $restored, $verification['metadata_verification']['comparison'] ?? []);
+                    $log->write('Destination restored the course. One or more verification checks failed.');
+                    return;
+                }
+                self::complete($record, $restored);
+                sftp_transport::cleanup_acknowledged($transfer['id'], $result);
                 $log->write('Destination restore verified. Updated the Origin report.');
             } finally {
                 if (is_file($localfile)) {
@@ -214,6 +229,33 @@ final class migration_recovery {
             }
         }
         return true;
+    }
+
+    public static function record_unverified(int $id, array $course, array $comparison): void {
+        global $DB;
+
+        if ((int)($course['id'] ?? 0) <= 1) {
+            throw new \RuntimeException('Destination did not confirm a valid restored course ID.');
+        }
+        $differences = [];
+        foreach ($comparison as $key => $counts) {
+            if (empty($counts['match'])) {
+                $differences[] = $key . ' (' . ($counts['source'] ?? 'unknown') . ' → '
+                    . ($counts['destination'] ?? 'unknown') . ')';
+            }
+        }
+        $DB->update_record('course_migrator', [
+            'id' => $id,
+            'destination_course_id' => $course['id'],
+            'destination_course_fullname' => $course['fullname'] ?? null,
+            'destination_course_shortname' => $course['shortname'] ?? null,
+            'destination_status' => 'success',
+            'destination_message' => 'Destination restored the course.',
+            'verification_status' => 'failed',
+            'verification_message' => 'Destination verification failed. Origin course retained.'
+                . ($differences ? ' Differences (Origin → Destination): ' . implode(', ', $differences) . '.' : ''),
+            'updated_at' => time(),
+        ]);
     }
 
     private static function complete(\stdClass $record, array $course): void {

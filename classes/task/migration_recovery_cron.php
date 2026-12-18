@@ -49,10 +49,12 @@ final class migration_recovery_cron extends \core\task\scheduled_task {
         }
 
         $log->write('Step 2. Looking for saved backups that need Destination recovery.');
-        $select = 'backup_status = :success AND destination_status IN (:pending, :failed)'
+        $select = 'backup_status = :success AND verification_status <> :verified'
+            . ' AND destination_status IN (:pending, :failed, :restored)'
             . ' AND mbz_filename IS NOT NULL AND mbz_filename <> :emptyfilename';
         $records = $DB->get_records_select('course_migrator', $select,
-            ['success' => 'success', 'pending' => 'pending', 'failed' => 'failed', 'emptyfilename' => ''],
+            ['success' => 'success', 'verified' => 'success', 'pending' => 'pending', 'failed' => 'failed',
+                'restored' => 'success', 'emptyfilename' => ''],
             'updated_at ASC, id ASC', 'id, source_course_id, destination_status, destination_message, error_message');
         $log->write('Saved backup candidates: ' . count($records) . '.');
         foreach ($records as $record) {

@@ -2,6 +2,7 @@
 // Shared Origin backup and verified cleanup implementation.
 
 use local_coursemigrator_origin\destination_client;
+use local_coursemigrator_origin\migration_recovery;
 use local_coursemigrator_origin\sftp_transport;
 
 defined('MOODLE_INTERNAL') || die();
@@ -434,14 +435,23 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
         $destination_course_id =
             (int)($verification['courseid'] ?? 0);
 
-        $verification_success =
+        $restoreconfirmed =
             ($destination_result['transfer_id'] ?? null) === $transfer['id'] &&
-            !empty($verification['success']) &&
             !empty($verification['restore_completed']) &&
             !empty($verification['course_exists']) &&
-            $destination_course_id > 0;
+            $destination_course_id > 1;
 
-        if (!$verification_success) {
+        if ($restoreconfirmed && empty($verification['success'])) {
+            migration_recovery::record_unverified($migrationid,
+                ['id' => $destination_course_id] + ($destination_result['course'] ?? []),
+                $verification['metadata_verification']['comparison'] ?? []);
+            return [
+                'success' => false,
+                'message' => 'Destination restored the course, but verification failed. Origin course retained.',
+            ];
+        }
+
+        if (!$restoreconfirmed) {
 
             $DB->update_record('course_migrator', [
                 'id' => $migrationid,
@@ -482,6 +492,7 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
             'updated_at' => time(),
         ]);
 
+        sftp_transport::cleanup_acknowledged($transfer['id'], $destination_result);
         $logs[] = 'Destination verification successful.';
         $logs[] = 'Destination course ID: ' . $destination_course_id;
         $logs[] = 'Origin cleanup is now permitted.';

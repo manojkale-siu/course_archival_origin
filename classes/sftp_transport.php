@@ -60,29 +60,7 @@ final class sftp_transport {
         $stage = 'connect to Destination';
         $sftp = new SFTP($this->config['host'], $this->config['port'], 30);
         try {
-            if (!empty($this->config['hostkeyalgorithm'])) {
-                $sftp->setPreferredAlgorithms(['hostkey' => [$this->config['hostkeyalgorithm']]]);
-            }
-            $stage = 'verify the Destination SSH host key';
-            $key = $sftp->getServerPublicHostKey();
-            $parts = is_string($key) ? preg_split('/\s+/', trim($key)) : [];
-            $blob = base64_decode($parts[1] ?? '', true);
-            if ($blob === false || $blob === '' || !hash_equals(
-                $this->config['hostfingerprint'],
-                'SHA256:' . rtrim(base64_encode(hash('sha256', $blob, true)), '=')
-            )) {
-                throw new \RuntimeException('SSH host key mismatch.');
-            }
-
-            $stage = 'authenticate with the Origin SSH key';
-            $privatekey = file_get_contents($this->config['keypath']);
-            if ($privatekey === false || !$sftp->login(
-                $this->config['username'],
-                PublicKeyLoader::loadPrivateKey($privatekey, $this->config['passphrase'] ?? false)
-            )) {
-                throw new \RuntimeException('SSH public-key authentication failed.');
-            }
-            unset($privatekey);
+            $this->authenticate($sftp, $stage);
 
             $stage = 'upload the staged file to ' . $this->config['directory'];
             $sftp->setTimeout($this->config['timeout']);
@@ -110,5 +88,61 @@ final class sftp_transport {
         }
 
         return ['id' => $id, 'size' => $size, 'sha256' => $checksum];
+    }
+
+    private function authenticate(SFTP $sftp, string &$stage): void {
+        if (!empty($this->config['hostkeyalgorithm'])) {
+            $sftp->setPreferredAlgorithms(['hostkey' => [$this->config['hostkeyalgorithm']]]);
+        }
+        $stage = 'verify the Destination SSH host key';
+        $key = $sftp->getServerPublicHostKey();
+        $parts = is_string($key) ? preg_split('/\s+/', trim($key)) : [];
+        $blob = base64_decode($parts[1] ?? '', true);
+        if ($blob === false || $blob === '' || !hash_equals(
+            $this->config['hostfingerprint'],
+            'SHA256:' . rtrim(base64_encode(hash('sha256', $blob, true)), '=')
+        )) {
+            throw new \RuntimeException('SSH host key mismatch.');
+        }
+
+        $stage = 'authenticate with the Origin SSH key';
+        $privatekey = file_get_contents($this->config['keypath']);
+        if ($privatekey === false || !$sftp->login(
+            $this->config['username'],
+            PublicKeyLoader::loadPrivateKey($privatekey, $this->config['passphrase'] ?? false)
+        )) {
+            throw new \RuntimeException('SSH public-key authentication failed.');
+        }
+        unset($privatekey);
+    }
+
+    public function remove_completed(string $id): void {
+        if (!preg_match('/\A[a-f0-9]{32}\z/', $id)) {
+            throw new \InvalidArgumentException('Invalid completed transfer ID.');
+        }
+        require_once(__DIR__ . '/../thirdparty/phpseclib/vendor/autoload.php');
+        $sftp = new SFTP($this->config['host'], $this->config['port'], 30);
+        try {
+            $stage = 'connect to Destination';
+            $this->authenticate($sftp, $stage);
+            $path = rtrim($this->config['directory'], '/') . '/' . $id . '.mbz';
+            if ($sftp->file_exists($path)) {
+                $sftp->delete($path, false);
+            }
+        } finally {
+            $sftp->disconnect();
+        }
+    }
+
+    public static function cleanup_acknowledged(string $id, array $receipt): void {
+        if ($id === '' || ($receipt['transfer_id'] ?? null) !== $id || ($receipt['archive_retained'] ?? false) !== true) {
+            return;
+        }
+        try {
+            (new self(migration_settings::sftp()))->remove_completed($id);
+            mtrace('SFTP staging file cleared for transfer ' . $id . '.');
+        } catch (\Throwable $e) {
+            mtrace('SFTP staging cleanup failed for transfer ' . $id . '. The archive was retained.');
+        }
     }
 }
