@@ -8,41 +8,6 @@ use local_coursemigrator_origin\task\migrate_course;
 defined('MOODLE_INTERNAL') || die();
 
 final class migration_queue {
-    public const BACKUP_RETRY_MESSAGE = 'Backup retry queued by nightly migration recovery.';
-
-    /** Failed work waits for courses with an outstanding first backup attempt. */
-    public static function defer_if_pending(\core\task\adhoc_task $task): bool {
-        global $DB;
-
-        $jobs = $DB->get_records('task_adhoc', ['classname' => '\\' . migrate_course::class],
-            'nextruntime ASC, id ASC', 'id,customdata,nextruntime');
-        foreach ($jobs as $job) {
-            $data = json_decode($job->customdata);
-            if (empty($data->migrationid) || empty($data->courseid)) {
-                continue;
-            }
-            $record = $DB->get_record('course_migrator', [
-                'id' => (int)$data->migrationid,
-                'source_course_id' => (int)$data->courseid,
-                'backup_status' => 'pending',
-                'destination_status' => 'pending',
-            ], 'id,backup_message');
-            if ($record && $record->backup_message !== self::BACKUP_RETRY_MESSAGE) {
-                // Moodle removes the current task when execute() returns. Queue its successor first.
-                $class = get_class($task);
-                $next = new $class();
-                $next->set_userid($task->get_userid());
-                $next->set_custom_data($task->get_custom_data());
-                $run = max(time() + MINSECS, (int)$job->nextruntime + 1);
-                $next->set_next_run_time($run);
-                \core\task\manager::queue_adhoc_task($next);
-                mtrace('Waiting for pending backup job #' . $job->id . '. Rescheduled for ' . date('c', $run) . '.');
-                return true;
-            }
-        }
-        return false;
-    }
-
     public static function next_nightly_run(): int {
         $zone = \core_date::get_server_timezone_object();
         $now = new \DateTimeImmutable('now', $zone);
@@ -50,22 +15,22 @@ final class migration_queue {
         return ($run < $now ? $run->modify('+1 day') : $run)->getTimestamp();
     }
 
-    public static function run_serially(callable $work): void {
-        $factory = \core\lock\lock_config::get_lock_factory('local_coursemigrator_origin');
-        $lock = $factory->get_lock('nightly_migration', 0);
-        if (!$lock) {
-            throw new \RuntimeException('Another Origin migration or cleanup is running. Moodle will retry this task.');
-        }
-        try {
-            $work();
-        } finally {
-            $lock->release();
-        }
-    }
-
     public static function lock(int $courseid) {
         $factory = \core\lock\lock_config::get_lock_factory('local_coursemigrator_origin');
         return $factory->get_lock('course_' . $courseid, 1);
+    }
+
+    public static function is_latest(\stdClass $record): bool {
+        global $DB;
+        return !$DB->record_exists_select('course_migrator', 'source_course_id = :courseid AND id > :migrationid', [
+            'courseid' => $record->source_course_id,
+            'migrationid' => $record->id,
+        ]);
+    }
+
+    public static function queue_stage_job(\core\task\adhoc_task $task, int $migrationid): void {
+        $task->set_custom_data(['migrationid' => $migrationid]);
+        \core\task\manager::queue_adhoc_task($task, true);
     }
 
     public static function approved(\stdClass $course): bool {
@@ -200,9 +165,7 @@ final class migration_queue {
                     'id' => $migrationid,
                     'backup_status' => 'pending',
                     'backup_requested_by' => $userid,
-                    'backup_message' => $record->backup_status === 'failed'
-                        || $record->backup_message === self::BACKUP_RETRY_MESSAGE
-                        ? self::BACKUP_RETRY_MESSAGE : 'Pending backup queued by nightly migration recovery.',
+                    'backup_message' => 'Pending backup queued for Moodle cron.',
                     'updated_at' => time(),
                 ]);
                 \core\task\manager::queue_adhoc_task($task);

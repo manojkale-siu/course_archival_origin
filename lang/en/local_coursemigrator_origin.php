@@ -26,7 +26,9 @@ $string['cronrunnowwarning_desc'] = 'Moodle uses the PHP passthru function to la
 
 $string['processhelp'] = 'If you want to know more about this process or question first read this docs : <a href="https://drive.google.com/drive/folders/1X9lhv81lGm2sHeHkozCSNr0RYpl8B5DC?usp=sharing">Link (click here)</a>';
 
-$string['migrationrecoverytask'] = 'Recover course migrations';
+$string['migrationrecoverytask'] = 'Queue pending Course Archival backups';
+$string['destinationstatustask'] = 'Check Course Archival Destination status';
+$string['verificationcleanuptask'] = 'Verify Course Archival restores and finish cleanup';
 
 $string['sftpheading'] = 'Destination SFTP connection';
 $string['sftpheading_desc'] = 'Use the SSH details confirmed by the Destination administrator. Saved values take precedence over legacy settings in Moodle config.php.';

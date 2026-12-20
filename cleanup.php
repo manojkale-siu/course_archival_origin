@@ -2,13 +2,12 @@
 
 defined('MOODLE_INTERNAL') || die();
 
-require_once($CFG->dirroot . '/course/lib.php');
-require_once($CFG->dirroot . '/admin/tool/recyclebin/classes/category_bin.php');
-
-
 function cleanup_course(int $courseid, string $temporarybackup): array
 {
-    global $DB;
+    global $CFG, $DB;
+
+    require_once($CFG->dirroot . '/course/lib.php');
+    require_once($CFG->dirroot . '/admin/tool/recyclebin/classes/category_bin.php');
 
     $logs = [];
 

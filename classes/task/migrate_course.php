@@ -1,5 +1,5 @@
 <?php
-// Collect metadata, back up and migrate a queued Origin course.
+// Collect metadata and save the backup for one Origin course.
 
 namespace local_coursemigrator_origin\task;
 
@@ -11,23 +11,6 @@ defined('MOODLE_INTERNAL') || die();
 
 final class migrate_course extends \core\task\adhoc_task {
     public function execute(): void {
-        migration_queue::run_serially(function (): void {
-            global $DB;
-
-            $data = $this->get_custom_data();
-            $message = $DB->get_field('course_migrator', 'backup_message', [
-                'id' => (int)$data->migrationid,
-                'source_course_id' => (int)$data->courseid,
-                'backup_status' => 'pending',
-            ]);
-            if ($message === migration_queue::BACKUP_RETRY_MESSAGE && migration_queue::defer_if_pending($this)) {
-                return;
-            }
-            $this->process();
-        });
-    }
-
-    private function process(): void {
         global $DB;
 
         $data = $this->get_custom_data();
@@ -44,7 +27,11 @@ final class migrate_course extends \core\task\adhoc_task {
         try {
             $record = $DB->get_record('course_migrator', ['id' => $migrationid, 'source_course_id' => $courseid]);
             if (!$record || $record->backup_status !== 'pending' || $record->destination_status !== 'pending'
-                    || !empty($record->backup_requested_by) && (int)$record->backup_requested_by !== (int)$this->get_userid()) {
+                    || $record->verification_status !== 'pending' || !empty($record->mbz_filename)
+                    || !empty($record->source_snapshot) || !empty($record->destination_course_id)
+                    || (!empty($record->backup_requested_by) && (int)$record->backup_requested_by !== (int)$this->get_userid())
+                    || !migration_queue::is_latest($record)
+                    || $DB->record_exists('course_migrator', ['source_course_id' => $courseid, 'destination_status' => 'success'])) {
                 $log->write('Skipped because the record, status, or original requester changed.');
                 return;
             }
@@ -56,15 +43,16 @@ final class migrate_course extends \core\task\adhoc_task {
             }
 
             require_once(__DIR__ . '/../../migration_worker.php');
-            $log->write('Collecting statistics and starting backup, transfer and verification.');
-            $result = coursemigrator_run_backup($courseid, $migrationid, true);
-            $log->write($result['success'] ? $result['message'] : 'Migration failed. See the Origin report for the error.');
+            $log->write('Collecting statistics and creating the Moodle backup.');
+            coursemigrator_create_backup($courseid, $migrationid);
+            $log->write('Backup saved. The Destination task will check the next stage.');
         } catch (\Throwable $e) {
-            if (!empty($record)) {
+            if (!empty($record) && $DB->get_field('course_migrator', 'backup_status', ['id' => $migrationid]) !== 'success') {
                 $DB->update_record('course_migrator', [
                     'id' => $migrationid,
                     'backup_status' => 'failed',
                     'backup_message' => $e->getMessage(),
+                    'error_message' => $e->getMessage(),
                     'updated_at' => time(),
                 ]);
             }

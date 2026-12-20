@@ -3,7 +3,6 @@
 
 use local_coursemigrator_origin\destination_client;
 use local_coursemigrator_origin\migration_recovery;
-use local_coursemigrator_origin\sftp_transport;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -50,9 +49,9 @@ function coursemigrator_create_backup(int $courseid, int $migrationid): array {
     try {
         $plan = $bc->get_plan();
         $settings = [
-            'users', 'role_assignments', 'activities', 'blocks', 'files', 'filters', 'comments', 'badges',
+            'users', 'anonymize', 'role_assignments', 'activities', 'blocks', 'files', 'filters', 'comments', 'badges',
             'calendarevents', 'userscompletion', 'logs', 'grade_histories', 'questionbank', 'groups',
-            'competencies', 'customfield', 'contentbankcontent', 'xapistate', 'legacyfiles', 'anonymize',
+            'competencies', 'customfield', 'contentbankcontent', 'xapistate', 'legacyfiles',
         ];
         foreach ($settings as $name) {
             if ($plan->setting_exists($name)) {
@@ -76,7 +75,7 @@ function coursemigrator_create_backup(int $courseid, int $migrationid): array {
             'course' => ['fullname' => $course->fullname, 'shortname' => $course->shortname],
             'metadata_counts' => $counts,
             'hierarchy' => $hierarchy + ['path' => $path],
-            'backup' => ['filename' => $filename, 'created_at' => date('c'), 'files_included' => true],
+            'backup' => ['filename' => $filename, 'created_at' => date('c'), 'files_included' => true, 'https_attempted_at' => null],
         ];
         $DB->update_record('course_migrator', [
             'id' => $migrationid,
@@ -94,11 +93,10 @@ function coursemigrator_create_backup(int $courseid, int $migrationid): array {
 }
 
 /** Run the immediate backup and transfer. The caller holds the course lock. */
-function coursemigrator_run_backup(int $courseid, int $migrationid, bool $sftp = false): array {
+function coursemigrator_run_backup(int $courseid, int $migrationid): array {
     global $DB;
 
     $filepath = null;
-    $transfer = null;
     try {
         [$file, $metadata] = coursemigrator_create_backup($courseid, $migrationid);
         $filename = $metadata['backup']['filename'];
@@ -106,24 +104,19 @@ function coursemigrator_run_backup(int $courseid, int $migrationid, bool $sftp =
         if (!$file->copy_content_to($filepath)) {
             throw new RuntimeException('Failed to copy the backup file to temporary storage.');
         }
-        if ($sftp) {
-            $transport = new sftp_transport(\local_coursemigrator_origin\migration_settings::sftp());
-            $transfer = $transport->upload($filepath);
-            $metadata['transfer'] = ['protocol' => 'sftp'] + $transfer;
-        }
+        $metadata['backup']['https_attempted_at'] = time();
         $payload = json_encode($metadata, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $DB->update_record('course_migrator', [
             'id' => $migrationid,
             'source_snapshot' => $payload,
-            'destination_message' => $sftp ? 'Submitting the SFTP backup to Destination.' : 'Sending the backup to Destination via HTTPS.',
+            'destination_message' => 'Sending the backup to Destination via HTTPS.',
             'updated_at' => time(),
         ]);
-        $response = $sftp ? destination_client::submit($payload) : destination_client::upload($filepath, $filename, $payload);
+        $response = destination_client::upload($filepath, $filename, $payload);
         $data = $response['response']['data'] ?? [];
         $verification = $data['verification'] ?? [];
         $destinationid = (int)($verification['courseid'] ?? 0);
-        if ($destinationid <= 1 || empty($verification['restore_completed']) || empty($verification['course_exists'])
-                || ($sftp && ($data['transfer_id'] ?? null) !== $transfer['id'])) {
+        if ($destinationid <= 1 || empty($verification['restore_completed']) || empty($verification['course_exists'])) {
             throw new RuntimeException('Destination did not confirm the course restore. Origin course retained.');
         }
 
@@ -148,9 +141,6 @@ function coursemigrator_run_backup(int $courseid, int $migrationid, bool $sftp =
             'error_message' => null,
             'updated_at' => time(),
         ]);
-        if ($sftp) {
-            sftp_transport::cleanup_acknowledged($transfer['id'], $data);
-        }
         return coursemigrator_finish_cleanup($courseid, $migrationid, $filepath);
     } catch (Throwable $e) {
         $record = $DB->get_record('course_migrator', ['id' => $migrationid], 'backup_status,destination_status', MUST_EXIST);
@@ -195,6 +185,16 @@ function coursemigrator_finish_cleanup(int $courseid, int $migrationid, string $
     }
     if ($record->course_cleanup_status === 'success') {
         return ['success' => true, 'message' => 'Backup transferred and verified. Origin course cleanup was already completed.'];
+    }
+    $course = $DB->get_record('course', ['id' => $courseid], 'id,category');
+    if ($course && !\local_coursemigrator_origin\migration_queue::approved($course)) {
+        $DB->update_record('course_migrator', [
+            'id' => $migrationid,
+            'course_cleanup_status' => 'failed',
+            'course_cleanup_message' => 'Director approval was revoked. Origin course retained.',
+            'updated_at' => time(),
+        ]);
+        return ['success' => false, 'message' => 'Backup verified. Director approval is required for Origin cleanup.'];
     }
 
     require_once(__DIR__ . '/cleanup.php');

@@ -74,7 +74,9 @@ final class sftp_transport {
             }
 
             $stage = 'finalize the staged file';
-            $sftp->rename($remote . '.part', $remote . '.mbz');
+            if (!$sftp->rename($remote . '.part', $remote . '.mbz')) {
+                throw new \RuntimeException('Could not rename the staged backup.');
+            }
         } catch (\Throwable $e) {
             if (str_starts_with($stage, 'upload') || $stage === 'verify the staged file size'
                     || $stage === 'finalize the staged file') {
@@ -126,23 +128,25 @@ final class sftp_transport {
             $stage = 'connect to Destination';
             $this->authenticate($sftp, $stage);
             $path = rtrim($this->config['directory'], '/') . '/' . $id . '.mbz';
-            if ($sftp->file_exists($path)) {
-                $sftp->delete($path, false);
+            if ($sftp->file_exists($path) && !$sftp->delete($path, false)) {
+                throw new \RuntimeException('Could not remove the staged backup.');
             }
         } finally {
             $sftp->disconnect();
         }
     }
 
-    public static function cleanup_acknowledged(string $id, array $receipt): void {
+    public static function cleanup_acknowledged(string $id, array $receipt): bool {
         if ($id === '' || ($receipt['transfer_id'] ?? null) !== $id || ($receipt['archive_retained'] ?? false) !== true) {
-            return;
+            return false;
         }
         try {
             (new self(migration_settings::sftp()))->remove_completed($id);
             mtrace('SFTP staging file cleared for transfer ' . $id . '.');
+            return true;
         } catch (\Throwable $e) {
             mtrace('SFTP staging cleanup failed for transfer ' . $id . '. The archive was retained.');
+            return false;
         }
     }
 }
