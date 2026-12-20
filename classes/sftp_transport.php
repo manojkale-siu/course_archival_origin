@@ -74,9 +74,8 @@ final class sftp_transport {
             }
 
             $stage = 'finalize the staged file';
-            if (!$sftp->rename($remote . '.part', $remote . '.mbz')) {
-                throw new \RuntimeException('Could not rename the staged backup.');
-            }
+            // phpseclib 4 returns void and throws if the server rejects the rename.
+            $sftp->rename($remote . '.part', $remote . '.mbz');
         } catch (\Throwable $e) {
             if (str_starts_with($stage, 'upload') || $stage === 'verify the staged file size'
                     || $stage === 'finalize the staged file') {
@@ -128,8 +127,8 @@ final class sftp_transport {
             $stage = 'connect to Destination';
             $this->authenticate($sftp, $stage);
             $path = rtrim($this->config['directory'], '/') . '/' . $id . '.mbz';
-            if ($sftp->file_exists($path) && !$sftp->delete($path, false)) {
-                throw new \RuntimeException('Could not remove the staged backup.');
+            if ($sftp->file_exists($path)) {
+                $sftp->delete($path, false);
             }
         } finally {
             $sftp->disconnect();
