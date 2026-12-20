@@ -11,7 +11,20 @@ defined('MOODLE_INTERNAL') || die();
 
 final class migrate_course extends \core\task\adhoc_task {
     public function execute(): void {
-        migration_queue::run_serially(fn() => $this->process());
+        migration_queue::run_serially(function (): void {
+            global $DB;
+
+            $data = $this->get_custom_data();
+            $message = $DB->get_field('course_migrator', 'backup_message', [
+                'id' => (int)$data->migrationid,
+                'source_course_id' => (int)$data->courseid,
+                'backup_status' => 'pending',
+            ]);
+            if ($message === migration_queue::BACKUP_RETRY_MESSAGE) {
+                migration_queue::wait_for_pending_backups();
+            }
+            $this->process();
+        });
     }
 
     private function process(): void {

@@ -8,6 +8,31 @@ use local_coursemigrator_origin\task\migrate_course;
 defined('MOODLE_INTERNAL') || die();
 
 final class migration_queue {
+    public const BACKUP_RETRY_MESSAGE = 'Backup retry queued by nightly migration recovery.';
+
+    /** Failed work waits for courses with an outstanding first backup attempt. */
+    public static function wait_for_pending_backups(): void {
+        global $DB;
+
+        $jobs = $DB->get_records('task_adhoc', ['classname' => '\\' . migrate_course::class], '', 'id,customdata');
+        foreach ($jobs as $job) {
+            $data = json_decode($job->customdata);
+            if (empty($data->migrationid) || empty($data->courseid)) {
+                continue;
+            }
+            $record = $DB->get_record('course_migrator', [
+                'id' => (int)$data->migrationid,
+                'source_course_id' => (int)$data->courseid,
+                'backup_status' => 'pending',
+                'destination_status' => 'pending',
+            ], 'id,backup_message');
+            if ($record && $record->backup_message !== self::BACKUP_RETRY_MESSAGE) {
+                throw new \RuntimeException('Pending backup job #' . $job->id
+                    . ' runs first. Moodle will retry this recovery job.');
+            }
+        }
+    }
+
     public static function next_nightly_run(): int {
         $zone = \core_date::get_server_timezone_object();
         $now = new \DateTimeImmutable('now', $zone);
@@ -178,7 +203,9 @@ final class migration_queue {
                     'id' => $migrationid,
                     'backup_status' => 'pending',
                     'backup_requested_by' => $userid,
-                    'backup_message' => 'Backup retry queued by nightly migration recovery.',
+                    'backup_message' => $record->backup_status === 'failed'
+                        || $record->backup_message === self::BACKUP_RETRY_MESSAGE
+                        ? self::BACKUP_RETRY_MESSAGE : 'Pending backup queued by nightly migration recovery.',
                     'updated_at' => time(),
                 ]);
                 \core\task\manager::queue_adhoc_task($task);
