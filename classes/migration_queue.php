@@ -11,10 +11,11 @@ final class migration_queue {
     public const BACKUP_RETRY_MESSAGE = 'Backup retry queued by nightly migration recovery.';
 
     /** Failed work waits for courses with an outstanding first backup attempt. */
-    public static function wait_for_pending_backups(): void {
+    public static function defer_if_pending(\core\task\adhoc_task $task): bool {
         global $DB;
 
-        $jobs = $DB->get_records('task_adhoc', ['classname' => '\\' . migrate_course::class], '', 'id,customdata');
+        $jobs = $DB->get_records('task_adhoc', ['classname' => '\\' . migrate_course::class],
+            'nextruntime ASC, id ASC', 'id,customdata,nextruntime');
         foreach ($jobs as $job) {
             $data = json_decode($job->customdata);
             if (empty($data->migrationid) || empty($data->courseid)) {
@@ -27,10 +28,19 @@ final class migration_queue {
                 'destination_status' => 'pending',
             ], 'id,backup_message');
             if ($record && $record->backup_message !== self::BACKUP_RETRY_MESSAGE) {
-                throw new \RuntimeException('Pending backup job #' . $job->id
-                    . ' runs first. Moodle will retry this recovery job.');
+                // Moodle removes the current task when execute() returns. Queue its successor first.
+                $class = get_class($task);
+                $next = new $class();
+                $next->set_userid($task->get_userid());
+                $next->set_custom_data($task->get_custom_data());
+                $run = max(time() + MINSECS, (int)$job->nextruntime + 1);
+                $next->set_next_run_time($run);
+                \core\task\manager::queue_adhoc_task($next);
+                mtrace('Waiting for pending backup job #' . $job->id . '. Rescheduled for ' . date('c', $run) . '.');
+                return true;
             }
         }
+        return false;
     }
 
     public static function next_nightly_run(): int {

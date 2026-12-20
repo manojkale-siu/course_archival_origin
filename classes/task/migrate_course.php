@@ -20,8 +20,8 @@ final class migrate_course extends \core\task\adhoc_task {
                 'source_course_id' => (int)$data->courseid,
                 'backup_status' => 'pending',
             ]);
-            if ($message === migration_queue::BACKUP_RETRY_MESSAGE) {
-                migration_queue::wait_for_pending_backups();
+            if ($message === migration_queue::BACKUP_RETRY_MESSAGE && migration_queue::defer_if_pending($this)) {
+                return;
             }
             $this->process();
         });
