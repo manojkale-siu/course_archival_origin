@@ -1,6 +1,6 @@
 # Course Archival and Cleanup Manager Origin
 
-`coursemigrator_origin` is a Moodle 4.0.6+ local plugin for institute LMS sites. It sends Moodle backups over SFTP and posts migration metadata to the R-LMS receiver at `https://lmsarchive.siu.edu.in/local/coursemigrator/receive.php`.
+`coursemigrator_origin` is a Moodle 4.0.6+ local plugin for institute LMS sites. The first migration attempt sends the MBZ and metadata in a single multipart HTTPS POST to the R-LMS receiver at `https://lmsarchive.siu.edu.in/local/coursemigrator/receive.php`. Moodle cron uses SFTP to recover eligible migrations from their saved backups.
 
 ## Install on an institute LMS
 
@@ -38,21 +38,22 @@ The regular Moodle CLI cron does not use the browser launcher. Check the task's 
 
 Origin uses bundled phpseclib 4.0.4 and requires 64-bit PHP 8.1 or later on a Moodle version that supports that PHP runtime. Open the plugin's **Settings** under **Site administration → Plugins → Plugins overview**. Enter the SSH host, port, username, private key file path, verified Destination SSH host fingerprint, and remote SFTP directory. The timeout, host key algorithm, encrypted key passphrase, and institute short name are optional. Store the private key outside the web root and make it readable by the Moodle cron account.
 
-Saved connection settings take precedence over the legacy Moodle configuration. Blank settings fall back to existing config.php values when present. Destination v1.1.3 supports both SFTP and the reconciliation endpoint. Configure its per-Origin mapping with the matching Origin URL, HTTPS token, and server-side inbox path before running migrations.
+Saved connection settings take precedence over the legacy Moodle configuration. Blank settings fall back to existing config.php values when present. Use Destination v1.1.8 or later for both transports, current restore verification and retained archive confirmation. The Origin HTTPS token must match the Destination shared Origin authentication token. The SFTP directory must resolve to the Destination receiver's inbox at `/data/temp`.
 
 - Origin uploads a uniquely named `<id>.part` file to its SFTP inbox and renames it to `<id>.mbz` after checking the remote byte count.
 - The existing HTTPS endpoint receives an `application/x-www-form-urlencoded` POST containing only the `metadata` JSON field. The current HTTPS authentication header and course metadata are retained. The JSON includes `transfer` with `protocol: "sftp"`, `id` (32 lowercase hex characters), `size` (bytes), and `sha256` (64 lowercase hex characters).
-- Destination must map the authenticated Origin to its own inbox. Resolve the path from that inbox and validated ID, check the file size and SHA-256 digest, and make repeat requests for the same ID idempotent. Return the existing verification result and echo the accepted ID in `data.transfer_id`. Origin requires that matching ID and successful restore verification before cleanup.
-- A failed or interrupted transfer can leave a staging file behind. Destination should retain completed files when a response might have been lost and expire abandoned staging files according to its operational policy. Upload and restore are still part of the synchronous migration flow. FPM, web server and proxy timeouts can still affect the request.
+- Destination validates the transfer ID, file size and checksum. If an SFTP metadata response is lost and Destination has no receipt, Origin can submit the same saved metadata with the same transfer ID.
+- Destination performs the restore within the HTTPS request for both transports. The first attempt also uploads the MBZ within that request, so the Destination upload limit, PHP runtime and gateway timeouts can affect it.
 
-## Background migration and recovery
+## Migration page and scheduled recovery
 
-Course selection queues one Moodle ad hoc task per approved course for the next 12:05 AM in Moodle's server timezone. Moodle cron processes the queue after it becomes due. Backup, recovery and user cleanup share an Origin lock so their work cannot overlap. The persistent migration log is logs/migration_recovery_cron.log beside public_html or under Moodle's data directory.
+On `migration.php`, **Backup Selected Courses** starts each approved course immediately. The page displays a popup with the success or error for each selected course. After a confirmed restore and seven matching metadata counts, Origin completes course and Recycle Bin cleanup. The Migration Report shows each stage and its messages.
 
-**Recover course migrations** runs daily at 12:05 AM. It queues eligible pending and failed backups without a saved file or transfer, including a backup that failed before creation because an SFTP setting was missing. Fix the settings and leave the course queued for the next recovery run. Existing queued jobs are reused. The task rechecks course approval and requester permissions before creating the backup. User cleanup has its own scheduled task at the same time.
+Moodle registers the following recovery tasks under **Site administration → Server → Scheduled tasks**. They scan every five minutes by default and queue independent ad hoc jobs for individual courses.
 
-For a saved backup with a pending or failed Destination status, the worker first checks the Destination receipt. It updates Origin when Destination verifies the matching backup and saved counts. Missing-file errors can reuse the saved backup. A shortname collision can retry with the institute short name appended on Destination. A verification failure, incomplete receipt, or uncertain restore remains available for review when Destination cannot confirm the outcome. Recovery retains the Origin course and avoids starting another restore when the previous outcome is uncertain.
+1. **Queue pending Course Archival backups** resumes pending or failed backups that have no saved MBZ. Its per-course workers recheck Director approval and the requester's permissions before collecting statistics and saving the Moodle backup.
+2. **Check Course Archival Destination status** checks for a matching restore only after the backup succeeds. It records confirmed restores and queues a separate SFTP transfer job when a retry is eligible. That job rechecks Destination and reuses the saved MBZ. A recent HTTPS timeout with no matching receipt gets a one-hour reconciliation window. A pending restore, an ambiguous receipt or a different completed backup stays in the report for reconciliation or review.
+3. **Verify Course Archival restores and finish cleanup** runs only after backup and Destination restore both succeed. It rechecks the restored course ID and seven metadata counts. For SFTP transfers it also waits for Destination to confirm the retained archive and for removal of the matching staging file. Verified courses then proceed to Origin course and Recycle Bin cleanup.
+4. **Course Migrator user cleanup** stays on its separate daily schedule and handles user accounts.
 
-A confirmed restore appears as Destination success even when verification fails. The nightly scan continues checking that receipt and reports count differences. Once Destination confirms verification and the retained archive, Origin removes only that transfer's completed staging file over SFTP. Cleanup errors appear in Moodle task logs.
-
-First backup attempts take priority over failed backup retries and saved-backup recovery. A recovery job that encounters a queued first attempt defers through Moodle's retry mechanism. The scheduled scan preserves the due time of a job that is already queued. Moodle's class-wide ad hoc runner executes due jobs, so a future job can still appear in the task list while Run all reports no tasks to run.
+The browser and cron jobs use a per-course lock. Courses advance by their own recorded statuses, so one course's failure does not block another. Existing queued backup and Destination jobs are picked up after the upgrade. Recovery activity is available in Moodle task logs and in `logs/migration_recovery_cron.log` beside `public_html` or under Moodle's data directory.
