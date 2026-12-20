@@ -1,5 +1,5 @@
 <?php
-// Queue an approved migration even for clients using the old backup endpoint.
+// Start an approved course backup and initial HTTPS transfer.
 
 require_once(__DIR__ . '/../../config.php');
 require_login();
@@ -13,5 +13,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
 }
 require_sesskey();
 $courseid = required_param('courseid', PARAM_INT);
-$queued = \local_coursemigrator_origin\migration_queue::enqueue($courseid, (int)$USER->id);
-echo json_encode(['success' => $queued, 'message' => $queued ? 'Migration queued.' : 'Course is not approved or eligible.']);
+// Allow report requests and let the active migration finish if the browser disconnects.
+\core\session\manager::write_close();
+ignore_user_abort(true);
+
+try {
+    $result = \local_coursemigrator_origin\migration_queue::start_https($courseid, (int)$USER->id);
+} catch (Throwable $e) {
+    error_log('[Course Migrator] Course ' . $courseid . ': ' . $e->getMessage());
+    $result = ['success' => false, 'message' => 'Course migration could not start. Check the Moodle error log.'];
+}
+echo json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE);

@@ -55,17 +55,9 @@ final class migrate_course extends \core\task\adhoc_task {
                 throw new \RuntimeException('The course or the requester is no longer eligible for migration.');
             }
 
-            require_once(__DIR__ . '/../../course_statistics.php');
             require_once(__DIR__ . '/../../migration_worker.php');
-            $log->write('Step 1. Collecting source course statistics.');
-            $counts = get_course_metadata_counts($courseid);
-            $DB->update_record('course_migrator', [
-                'id' => $migrationid,
-                'course_metadata_json' => json_encode($counts, JSON_THROW_ON_ERROR),
-                'updated_at' => time(),
-            ]);
-            $log->write('Step 2. Statistics saved. Starting backup, transfer and verification.');
-            $result = coursemigrator_run_backup($courseid, $migrationid);
+            $log->write('Collecting statistics and starting backup, transfer and verification.');
+            $result = coursemigrator_run_backup($courseid, $migrationid, true);
             $log->write($result['success'] ? $result['message'] : 'Migration failed. See the Origin report for the error.');
         } catch (\Throwable $e) {
             if (!empty($record)) {

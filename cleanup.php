@@ -15,6 +15,7 @@ function cleanup_course(int $courseid, string $temporarybackup): array
     $course_deleted = false;
     $recyclebin_deleted = false;
 
+    $bufferlevel = ob_get_level();
     try {
 
         // ---------------------------------------------------------
@@ -152,7 +153,7 @@ function cleanup_course(int $courseid, string $temporarybackup): array
 
     } catch (Throwable $e) {
 
-        while (ob_get_level() > 0) {
+        while (ob_get_level() > $bufferlevel) {
             ob_end_clean();
         }
 
@@ -180,7 +181,7 @@ function cleanup_course(int $courseid, string $temporarybackup): array
 }
 
 function cleanup_coursemigrator_temp(string $temporarybackup): array {
-    $success = !file_exists($temporarybackup) || @unlink($temporarybackup);
+    $success = $temporarybackup === '' || !file_exists($temporarybackup) || @unlink($temporarybackup);
     return [
         'success' => $success,
         'logs' => [$success ? 'Temporary backup removed.' : 'Could not remove the temporary backup.'],

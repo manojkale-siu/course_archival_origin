@@ -7,11 +7,10 @@
  * Responsibilities:
  * - Display Programs with active Director approval.
  * - Provide Program → Batch → Semester → Specialization → Course selection.
- * - Collect metadata for selected courses before backup.
- * - Process course backups sequentially through backup.php.
+ * - Start each selected course through backup.php and display its result.
  * - Display migration results and log diagnostic details.
  *
- * Related files: ajax.php, get_metadata.php, backup.php.
+ * Related files: ajax.php, backup.php.
  */
 
 
@@ -494,26 +493,43 @@ require(['jquery'], function($) {
         });
     }
 
-    $('#backup-course').on('click', function() {
-        const selectedCourses = $('#courses').val() || [];
-        if (!selectedCourses.length) {
+    $('#backup-course').on('click', async function() {
+        const courses = $('#courses option:selected').map(function() {
+            return {id: $(this).val(), name: $(this).text()};
+        }).get();
+        if (!courses.length) {
             showMigrationAlert('Please select at least one course.');
             return;
         }
 
-        const button = $(this).prop('disabled', true);
-        const requests = selectedCourses.map(function(courseid) {
-            return $.post('backup.php', {courseid: courseid, sesskey: M.cfg.sesskey})
-                .then(function(response) { return response.success; }, function() { return false; });
-        });
-        Promise.all(requests).then(function(results) {
-            const queued = results.filter(Boolean).length;
-            const skipped = results.length - queued;
-            showMigrationAlert(queued + ' course(s) queued for the next 12:05 AM run (server time). Check the Migration Report for progress.'
-                + (skipped ? ' ' + skipped + ' course(s) could not be queued.' : ''));
-        }).finally(function() {
-            button.prop('disabled', false);
-        });
+        const button = $(this);
+        const label = button.text();
+        button.prop('disabled', true).text('Processing Backups…');
+        const results = $('<ul>');
+        try {
+            for (const course of courses) {
+                let result;
+                try {
+                    result = await $.ajax({
+                        url: 'backup.php',
+                        type: 'POST',
+                        dataType: 'json',
+                        data: {courseid: course.id, sesskey: M.cfg.sesskey}
+                    });
+                } catch (xhr) {
+                    result = xhr.responseJSON || {
+                        success: false,
+                        message: 'No result was received. Check the Migration Report for the current status.'
+                    };
+                }
+                const status = result && result.success ? 'Success' : 'Error';
+                const message = result && result.message ? result.message : 'No result was received.';
+                $('<li>').text(course.name + ' (ID ' + course.id + ') — ' + status + '. ' + message).appendTo(results);
+            }
+            showMigrationAlert($('<div>').append(results).html());
+        } finally {
+            button.prop('disabled', false).text(label);
+        }
     });
 
 });

@@ -13,25 +13,33 @@ final class destination_client {
         return self::post(self::RECEIVER, ['metadata' => $metadata], 1800);
     }
 
+    public static function upload(string $path, string $filename, string $metadata): array {
+        return self::post(self::RECEIVER, [
+            'mbz' => new \CURLFile($path, 'application/octet-stream', $filename),
+            'metadata' => $metadata,
+        ], 1800, true);
+    }
+
     public static function status(array $identity): array {
         return self::post(self::STATUS, $identity, 30)['response'];
     }
 
-    private static function post(string $url, array $fields, int $timeout): array {
+    private static function post(string $url, array $fields, int $timeout, bool $multipart = false): array {
         $token = trim(\core\encryption::decrypt((string)get_config('local_coursemigrator_origin', 'receivetoken')));
         if (trim($token) === '' || preg_match('/[\r\n]/', $token)) {
             throw new \RuntimeException(get_string('missingreceivetoken', 'local_coursemigrator_origin'));
         }
 
+        $headers = ['X-Course-Migrator-Token: ' . $token];
+        if (!$multipart) {
+            $headers[] = 'Content-Type: application/x-www-form-urlencoded';
+        }
         $curl = curl_init($url);
         try {
             curl_setopt_array($curl, [
                 CURLOPT_POST => true,
-                CURLOPT_POSTFIELDS => http_build_query($fields, '', '&', PHP_QUERY_RFC3986),
-                CURLOPT_HTTPHEADER => [
-                    'Content-Type: application/x-www-form-urlencoded',
-                    'X-Course-Migrator-Token: ' . $token,
-                ],
+                CURLOPT_POSTFIELDS => $multipart ? $fields : http_build_query($fields, '', '&', PHP_QUERY_RFC3986),
+                CURLOPT_HTTPHEADER => $headers,
                 CURLOPT_RETURNTRANSFER => true,
                 CURLOPT_TIMEOUT => $timeout,
                 CURLOPT_CONNECTTIMEOUT => min(60, $timeout),

@@ -1,5 +1,5 @@
 <?php
-// Shared Origin backup and verified cleanup implementation.
+// Shared Origin backup, HTTPS transfer and verified cleanup.
 
 use local_coursemigrator_origin\destination_client;
 use local_coursemigrator_origin\migration_recovery;
@@ -7,743 +7,220 @@ use local_coursemigrator_origin\sftp_transport;
 
 defined('MOODLE_INTERNAL') || die();
 
-function coursemigrator_run_backup(int $courseid, int $migrationid): array {
+/** Save the Moodle backup and its immutable source metadata before attempting a transfer. */
+function coursemigrator_create_backup(int $courseid, int $migrationid): array {
     global $CFG, $DB, $USER;
 
+    require_once(__DIR__ . '/course_statistics.php');
     require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
 
-    $logs = [];
+    $course = $DB->get_record('course', ['id' => $courseid], '*', MUST_EXIST);
+    require_capability('moodle/backup:backupcourse', context_course::instance($courseid));
 
-    $backupcreated = false;
-    $transfer = null;
-    $filepath = null;
-
-
-
-
-    $course = $DB->get_record(
-        'course',
-        ['id' => $courseid],
-        '*',
-        MUST_EXIST
-    );
-
-    $context = context_course::instance($courseid);
-
-    require_capability(
-        'moodle/backup:backupcourse',
-        $context
-    );
-
-    $bc = null;
-
-    try {
-        $transport = new sftp_transport(\local_coursemigrator_origin\migration_settings::sftp());
-
-        /*
-         * Create a normal/general Moodle course backup.
-         */
-        $bc = new backup_controller(
-            backup::TYPE_1COURSE,
-            $courseid,
-            backup::FORMAT_MOODLE,
-            backup::INTERACTIVE_NO,
-            backup::MODE_GENERAL,
-            $USER->id
-        );
-
-        $plan = $bc->get_plan();
-
-        /*
-         * These are the settings required for our migration backup.
-         */
-        $settings = [
-            'users' => true,
-            'anonymize' => false,
-            'role_assignments' => true,
-            'activities' => true,
-            'blocks' => true,
-            'files' => true,
-            'filters' => true,
-            'comments' => true,
-            'badges' => true,
-            'calendarevents' => true,
-            'userscompletion' => true,
-            'logs' => true,
-            'grade_histories' => true,
-            'questionbank' => true,
-            'groups' => true,
-            'competencies' => true,
-            'customfield' => true,
-            'contentbankcontent' => true,
-            'xapistate' => true,
-            'legacyfiles' => true,
-        ];
-
-
-        $institute_course = $DB->get_record(
-            'course',
-            ['id' => 1],
-            'fullname',
-            MUST_EXIST
-        );
-
-        /*
-         * Force the required settings.
-         */
-        foreach ($settings as $name => $value) {
-
-            if (!$plan->setting_exists($name)) {
-                continue;
-            }
-
-            $setting = $plan->get_setting($name);
-
-            /*
-             * Make sure a site-level backup lock does not
-             * prevent Course Migrator from applying its
-             * migration-specific setting.
-             */
-            if ($setting->get_status() !== base_setting::NOT_LOCKED) {
-                $setting->set_status(base_setting::NOT_LOCKED);
-            }
-
-            $setting->set_value($value);
-
-            /*
-             * Lock it for the remainder of this backup operation.
-             */
-            $setting->set_status(base_setting::LOCKED_BY_CONFIG);
-        }
-
-        /*
-         * Build a readable backup filename.
-         */
-        // $filename = clean_filename(
-        //     $course->shortname . '-' . date('Ymd-His') . '.mbz'
-        // );
-
-
-
-        // ---------------------------------------------------------
-        // Build source category hierarchy for metadata
-        // ---------------------------------------------------------
-
-        $categorypath = [];
-        $categoryid = (int)$course->category;
-
-        while ($categoryid > 0) {
-            $category = $DB->get_record(
-                'course_categories',
-                ['id' => $categoryid],
-                'id,name,parent',
-                MUST_EXIST
-            );
-
-            array_unshift($categorypath, $category);
-            $categoryid = (int)$category->parent;
-        }
-
-        $categorynames = array_map(
-            function($category) {
-                return trim($category->name);
-            },
-            $categorypath
-        );
-
-        // Expected hierarchy:
-        // Institute → Program → Batch → Semester → Specialization
-
-        $institute      = trim($institute_course->fullname); // Recent change here .....
-        // $institute      = $categorynames[0] ?? '';
-        $program        = $categorynames[0] ?? '';
-        $batch          = $categorynames[1] ?? '';
-        $semester       = $categorynames[2] ?? '';
-        $specialization = $categorynames[3] ?? '';
-
-    // commenting this for now to check the update...
-    {
-        // ---------------------------------------------------------
-        // Create Course Migrator tracking record
-        // ---------------------------------------------------------
-
-        // $migrationid = $DB->insert_record('course_migrator', [
-        //     'source_course_id' => (int)$course->id,
-        //     'source_course_fullname' => $course->fullname,
-        //     'source_course_shortname' => $course->shortname,
-
-        //     'institute' => $institute,
-        //     'program' => $program,
-        //     'batch' => $batch,
-        //     'semester' => $semester,
-        //     'specialization' => $specialization,
-
-        //     'backup_status' => 'pending',
-        //     'destination_status' => 'pending',
-        //     'verification_status' => 'pending',
-        //     'course_cleanup_status' => 'pending',
-        //     'recyclebin_cleanup_status' => 'pending',
-        //     'user_cleanup_status' => 'pending',
-
-        //     'created_at' => time(),
-        //     'updated_at' => time(),
-        // ]);
-
+    $path = [];
+    $categoryid = (int)$course->category;
+    while ($categoryid > 0) {
+        $category = $DB->get_record('course_categories', ['id' => $categoryid], 'id,name,parent', MUST_EXIST);
+        array_unshift($path, trim($category->name));
+        $categoryid = (int)$category->parent;
     }
+    $hierarchy = [
+        'institute' => trim($DB->get_field('course', 'fullname', ['id' => SITEID], MUST_EXIST)),
+        'program' => $path[0] ?? '',
+        'batch' => $path[1] ?? '',
+        'semester' => $path[2] ?? '',
+        'specialization' => $path[3] ?? '',
+    ];
+    $counts = get_course_metadata_counts($courseid);
+    $DB->update_record('course_migrator', [
+        'id' => $migrationid,
+        'source_course_fullname' => $course->fullname,
+        'source_course_shortname' => $course->shortname,
+        'course_metadata_json' => json_encode($counts, JSON_THROW_ON_ERROR),
+        'backup_status' => 'pending',
+        'backup_message' => 'Backup started.',
+        'updated_at' => time(),
+    ] + $hierarchy);
 
-
-        // ---------------------------------------------------------
-        // Reuse the metadata record created by get_metadata.php
-        // ---------------------------------------------------------
-
-        // $migration = $DB->get_record(
-        //     'course_migrator',
-        //     ['source_course_id' => (int)$course->id],
-        //     '*',
-        //     IGNORE_MISSING
-        // );
-
-        $migration = $DB->get_record(
-            'course_migrator',
-            [
-                'id' => $migrationid,
-                'source_course_id' => $courseid,
-            ],
-            '*',
-            MUST_EXIST
-        );
-
-        // Retrieve the source metadata collected by get_metadata.php.
-        $sourcemetadatajson = $migration->course_metadata_json;
-
-        if (empty($sourcemetadatajson)) {
-            throw new moodle_exception('Source course metadata is missing. Please collect metadata before starting the backup.');
+    $name = implode('-', array_filter(array_merge(array_values($hierarchy), [$course->shortname ?: $course->fullname])));
+    $name = trim(preg_replace('/[^A-Za-z0-9._-]+/', '-', $name), '-_.');
+    $filename = clean_filename(substr($name, 0, 160) . '-' . date('Ymd-His') . '-' . $migrationid . '.mbz');
+    $bc = new backup_controller(backup::TYPE_1COURSE, $courseid, backup::FORMAT_MOODLE,
+        backup::INTERACTIVE_NO, backup::MODE_GENERAL, $USER->id);
+    try {
+        $plan = $bc->get_plan();
+        $settings = [
+            'users', 'role_assignments', 'activities', 'blocks', 'files', 'filters', 'comments', 'badges',
+            'calendarevents', 'userscompletion', 'logs', 'grade_histories', 'questionbank', 'groups',
+            'competencies', 'customfield', 'contentbankcontent', 'xapistate', 'legacyfiles', 'anonymize',
+        ];
+        foreach ($settings as $name) {
+            if ($plan->setting_exists($name)) {
+                $setting = $plan->get_setting($name);
+                $setting->set_status(base_setting::NOT_LOCKED);
+                $setting->set_value($name !== 'anonymize');
+                $setting->set_status(base_setting::LOCKED_BY_CONFIG);
+            }
         }
-
-        // Decode and validate the stored JSON before sending it.
-        $sourcemetadatacounts = json_decode($sourcemetadatajson, true);
-
-        if (!is_array($sourcemetadatacounts) || json_last_error() !== JSON_ERROR_NONE) {
-            throw new moodle_exception('Source course metadata contains invalid JSON.');
-        }
-
-        if ($migration) {
-            $migrationid = (int)$migration->id;
-
-            // Update course hierarchy without overwriting metadata JSON.
-            $migration->source_course_fullname = $course->fullname;
-            $migration->source_course_shortname = $course->shortname;
-            $migration->institute = $institute;
-            $migration->program = $program;
-            $migration->batch = $batch;
-            $migration->semester = $semester;
-            $migration->specialization = $specialization;
-
-            $migration->source_snapshot = null;
-            $migration->backup_status = 'pending';
-            $migration->backup_message = 'Backup started.';
-            $migration->destination_status = 'pending';
-            $migration->destination_message = null;
-            $migration->verification_status = 'pending';
-            $migration->verification_message = null;
-            $migration->course_cleanup_status = 'pending';
-            $migration->recyclebin_cleanup_status = 'pending';
-            $migration->user_cleanup_status = 'pending';
-            $migration->error_message = null;
-            $migration->updated_at = time();
-
-            // course_metadata_json is deliberately left unchanged.
-            $DB->update_record('course_migrator', $migration);
-
-        } else {
-            // Fallback if backup.php is run directly without get_metadata.php.
-            $migrationid = (int)$DB->insert_record('course_migrator', [
-                'source_course_id' => (int)$course->id,
-                'source_course_fullname' => $course->fullname,
-                'source_course_shortname' => $course->shortname,
-                'institute' => $institute,
-                'program' => $program,
-                'batch' => $batch,
-                'semester' => $semester,
-                'specialization' => $specialization,
-                'backup_status' => 'pending',
-                'destination_status' => 'pending',
-                'verification_status' => 'pending',
-                'course_cleanup_status' => 'pending',
-                'recyclebin_cleanup_status' => 'pending',
-                'user_cleanup_status' => 'pending',
-                'created_at' => time(),
-                'updated_at' => time(),
-            ]);
-        }
-
-
-        // ---------------------------------------------------------
-        // Human-readable MBZ filename
-        // ---------------------------------------------------------
-
-        $filenameparts = array_filter([
-            $institute,
-            $program,
-            $batch,
-            $semester,
-            $specialization,
-            $course->shortname ?: $course->fullname,
-            date('Ymd-His'),
-        ]);
-
-        $filenamebase = implode('-', array_map(
-            static function($value) {
-                $value = trim($value);
-
-                // Convert spaces/special characters to hyphens.
-                $value = preg_replace('/[^A-Za-z0-9._-]+/', '-', $value);
-
-                return trim($value, '-_.');
-            },
-            $filenameparts
-        ));
-
-        // Keep filename at a reasonable length.
-        $filenamebase = substr($filenamebase, 0, 180);
-
-        $filename = clean_filename($filenamebase . '.mbz');
-
-        // ENDS HERE NEW CODE
-        // ===================================================================================
-
-
         $plan->get_setting('filename')->set_value($filename);
-
-        /*
-         * Make sure the backup includes physical files.
-         *
-         * For MODE_GENERAL this should normally already be true,
-         * but we verify it before executing the plan.
-         */
         if (!$bc->get_include_files()) {
-            throw new moodle_exception(
-                'Course Migrator could not enable file inclusion for this backup.'
-            );
+            throw new RuntimeException('Course Migrator could not enable file inclusion for this backup.');
         }
-
-        /*
-         * Execute the backup.
-         */
         $bc->execute_plan();
-
-        /*
-         * Get generated MBZ.
-         */
-        $results = $bc->get_results();
-
-        if (
-            !$results ||
-            !isset($results['backup_destination'])
-        ) {
-            throw new moodle_exception(
-                'Backup did not produce a result.'
-            );
-        }
-
-        $file = $results['backup_destination'];
-
+        $file = $bc->get_results()['backup_destination'] ?? null;
         if (!$file instanceof stored_file) {
-            throw new moodle_exception(
-                'Backup file was not created.'
-            );
+            throw new RuntimeException('Moodle did not create the backup file.');
         }
-
-        $backupcreated = true;
-
-        /*
-         * Save MBZ to Moodle temporary directory.
-         */
-        $tempdir = make_request_directory();
-
-        $filepath = $tempdir . DIRECTORY_SEPARATOR . $filename;
-
-        if (!$file->copy_content_to($filepath)) {
-            throw new moodle_exception('Failed to copy backup file to temporary storage.');
-        }
-
-        $backupcreated = true;
-
+        $metadata = [
+            'source' => ['moodle_url' => $CFG->wwwroot, 'course_id' => $courseid, 'category_id' => (int)$course->category],
+            'course' => ['fullname' => $course->fullname, 'shortname' => $course->shortname],
+            'metadata_counts' => $counts,
+            'hierarchy' => $hierarchy + ['path' => $path],
+            'backup' => ['filename' => $filename, 'created_at' => date('c'), 'files_included' => true],
+        ];
         $DB->update_record('course_migrator', [
             'id' => $migrationid,
             'mbz_filename' => $filename,
+            'source_snapshot' => json_encode($metadata, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
             'backup_status' => 'success',
             'backup_message' => 'Backup created successfully.',
+            'error_message' => null,
             'updated_at' => time(),
         ]);
+        return [$file, $metadata];
+    } finally {
+        $bc->destroy();
+    }
+}
 
-        // ---------------------------------------------------------
-        // Prepare migration metadata
-        // ---------------------------------------------------------
+/** Run the immediate backup and transfer. The caller holds the course lock. */
+function coursemigrator_run_backup(int $courseid, int $migrationid, bool $sftp = false): array {
+    global $DB;
 
-        $metadata = [
-            'source' => [
-                'moodle_url' => $CFG->wwwroot,
-                'course_id' => (int)$course->id,
-                'category_id' => (int)$course->category,
-            ],
-
-            'course' => [
-                'fullname' => $course->fullname,
-                'shortname' => $course->shortname,
-            ],
-
-            'metadata_counts' => $sourcemetadatacounts,
-
-            'hierarchy' => [
-                'institute' => $institute,
-                'program' => $program,
-                'batch' => $batch,
-                'semester' => $semester,
-                'specialization' => $specialization,
-                'path' => $categorynames,
-            ],
-
-            'backup' => [
-                'filename' => $filename,
-                'created_at' => date('c'),
-                'files_included' => (bool)$bc->get_include_files(),
-            ],
-        ];
-
-
-        // ---------------------------------------------------------
-        // Send file bytes over SFTP. HTTPS receives only the metadata and transfer descriptor.
-        // ---------------------------------------------------------
-        $transfer = $transport->upload($filepath);
-        $metadata['transfer'] = ['protocol' => 'sftp'] + $transfer;
+    $filepath = null;
+    $transfer = null;
+    try {
+        [$file, $metadata] = coursemigrator_create_backup($courseid, $migrationid);
+        $filename = $metadata['backup']['filename'];
+        $filepath = make_request_directory() . DIRECTORY_SEPARATOR . $filename;
+        if (!$file->copy_content_to($filepath)) {
+            throw new RuntimeException('Failed to copy the backup file to temporary storage.');
+        }
+        if ($sftp) {
+            $transport = new sftp_transport(\local_coursemigrator_origin\migration_settings::sftp());
+            $transfer = $transport->upload($filepath);
+            $metadata['transfer'] = ['protocol' => 'sftp'] + $transfer;
+        }
         $payload = json_encode($metadata, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        // Record the transfer identity before waiting for the HTTP restore response.
         $DB->update_record('course_migrator', [
             'id' => $migrationid,
             'source_snapshot' => $payload,
+            'destination_message' => $sftp ? 'Submitting the SFTP backup to Destination.' : 'Sending the backup to Destination via HTTPS.',
             'updated_at' => time(),
         ]);
-        $submission = destination_client::submit($payload);
-        $destination_data = $submission['response'];
-        $http_code = $submission['httpcode'];
-
-        $destination_result = $destination_data['data'] ?? [];
-
-        $verification = $destination_result['verification'] ?? [];
-
-        $destination_course_id =
-            (int)($verification['courseid'] ?? 0);
-
-        $restoreconfirmed =
-            ($destination_result['transfer_id'] ?? null) === $transfer['id'] &&
-            !empty($verification['restore_completed']) &&
-            !empty($verification['course_exists']) &&
-            $destination_course_id > 1;
-
-        if ($restoreconfirmed && empty($verification['success'])) {
-            migration_recovery::record_unverified($migrationid,
-                ['id' => $destination_course_id] + ($destination_result['course'] ?? []),
-                $verification['metadata_verification']['comparison'] ?? []);
-            return [
-                'success' => false,
-                'message' => 'Destination restored the course, but verification failed. Origin course retained.',
-            ];
+        $response = $sftp ? destination_client::submit($payload) : destination_client::upload($filepath, $filename, $payload);
+        $data = $response['response']['data'] ?? [];
+        $verification = $data['verification'] ?? [];
+        $destinationid = (int)($verification['courseid'] ?? 0);
+        if ($destinationid <= 1 || empty($verification['restore_completed']) || empty($verification['course_exists'])
+                || ($sftp && ($data['transfer_id'] ?? null) !== $transfer['id'])) {
+            throw new RuntimeException('Destination did not confirm the course restore. Origin course retained.');
         }
 
-        if (!$restoreconfirmed) {
-
-            $DB->update_record('course_migrator', [
-                'id' => $migrationid,
-                'verification_status' => 'failed',
-                'verification_message' =>
-                    'Destination course verification failed. Origin cleanup was not performed.',
-                'updated_at' => time(),
-            ]);
-
-            throw new moodle_exception(
-                'Destination verification failed. Origin course cleanup was not performed.'
-            );
+        $course = ['id' => $destinationid] + ($data['course'] ?? []);
+        $comparison = $verification['metadata_verification']['comparison'] ?? [];
+        if (empty($verification['success']) || empty($verification['metadata_verification']['success'])
+                || !coursemigrator_counts_verified($metadata['metadata_counts'], $comparison)) {
+            migration_recovery::record_unverified($migrationid, $course, $comparison);
+            return ['success' => false, 'message' => 'Destination restored the course, but verification failed. Origin course retained.'];
         }
 
-        // Destination has confirmed that the course exists.
         $DB->update_record('course_migrator', [
             'id' => $migrationid,
-
-            'destination_course_id' =>
-                $destination_course_id,
-
-            'destination_course_fullname' =>
-                $destination_result['course']['fullname'] ?? null,
-
-            'destination_course_shortname' =>
-                $destination_result['course']['shortname'] ?? null,
-
+            'destination_course_id' => $destinationid,
+            'destination_course_fullname' => $course['fullname'] ?? null,
+            'destination_course_shortname' => $course['shortname'] ?? null,
             'destination_status' => 'success',
-
-            'destination_message' =>
-                $destination_data['message'] ?? 'Destination accepted the backup.',
-
+            'destination_message' => $response['response']['message'] ?? 'Destination accepted the backup.',
             'verification_status' => 'success',
-
-            'verification_message' =>
-                'Destination confirmed that the course was restored successfully and exists.',
-
+            'verification_message' => 'Destination confirmed the course restore and all seven metadata counts.',
+            'verification_details' => json_encode($comparison, JSON_INVALID_UTF8_SUBSTITUTE),
+            'error_message' => null,
             'updated_at' => time(),
         ]);
-
-        sftp_transport::cleanup_acknowledged($transfer['id'], $destination_result);
-        $logs[] = 'Destination verification successful.';
-        $logs[] = 'Destination course ID: ' . $destination_course_id;
-        $logs[] = 'Origin cleanup is now permitted.';
-
-
-        // Calling cleaning file here...
-        {
-            // ---------------------------------------------------------
-            // Destination restore and verification successful.
-            // Run origin cleanup.
-            // ---------------------------------------------------------
-
-            require_once(__DIR__ . '/cleanup.php');
-
-            $cleanup_result = cleanup_course($courseid, $filepath);
-
-            $origin_cleanup_logs = $cleanup_result['logs'] ?? [];
-
-
-            // ---------------------------------------------------------
-            // Cleanup statuses
-            // ---------------------------------------------------------
-
-            $course_cleanup_status =
-                !empty($cleanup_result['course_deleted'])
-                    ? 'success'
-                    : 'failed';
-
-            $recyclebin_cleanup_status =
-                !empty($cleanup_result['recyclebin_deleted'])
-                    ? 'success'
-                    : 'failed';
-
-            $temp_cleanup_status =
-                !empty($cleanup_result['temp_cleanup']['success'])
-                    ? 'success'
-                    : 'failed';
-
-            // User deletion is intentionally not performed.
-            $user_cleanup_status = 'skipped';
-
-
-            // Overall cleanup status.
-            if (
-                $course_cleanup_status === 'success' &&
-                $recyclebin_cleanup_status === 'success' &&
-                $temp_cleanup_status === 'success'
-            ) {
-                $origin_cleanup_status = 'success';
-            } else {
-                $origin_cleanup_status = 'failed';
-            }
-
-
-            // ---------------------------------------------------------
-            // Store cleanup result in migration table
-            // ---------------------------------------------------------
-
-            $DB->update_record('course_migrator', [
-
-                'id' => $migrationid,
-
-                'course_cleanup_status' =>
-                    $course_cleanup_status,
-
-                'course_cleanup_message' =>
-                    !empty($cleanup_result['course_deleted'])
-                        ? 'Origin course deleted successfully.'
-                        : 'Origin course deletion failed.',
-
-                'recyclebin_cleanup_status' =>
-                    $recyclebin_cleanup_status,
-
-                'recyclebin_cleanup_message' =>
-                    !empty($cleanup_result['recyclebin_deleted'])
-                        ? 'Course permanently deleted from the Recycle Bin.'
-                        : 'Course could not be permanently deleted from the Recycle Bin.',
-
-                'user_cleanup_status' =>
-                    $user_cleanup_status,
-
-                'user_cleanup_message' =>
-                    'User cleanup skipped. Users are not deleted by Course Migrator.',
-
-                'updated_at' => time(),
-            ]);
-
-
-            // ---------------------------------------------------------
-            // Add cleanup logs to main migration logs
-            // ---------------------------------------------------------
-
-            $logs[] = 'Origin cleanup started.';
-
-            foreach ($origin_cleanup_logs as $cleanup_log) {
-                $logs[] = $cleanup_log;
-            }
-
-            $logs[] =
-                'Origin course cleanup status: ' . $origin_cleanup_status;
+        if ($sftp) {
+            sftp_transport::cleanup_acknowledged($transfer['id'], $data);
         }
-
-        // ENDS HERE
-
-
-        /*
-         * Return useful information for testing.
-         */
-        return [
-            'success' => true,
-
-            'message' => $origin_cleanup_status === 'success'
-                ? 'Backup transferred and verified. Origin cleanup completed.'
-                : 'Backup transferred and verified. Check the report for Origin cleanup errors.',
-
-            'courseid' => $courseid,
-
-            'coursename' => $course->fullname,
-
-            'shortname' => $course->shortname,
-
-            'filename' => $filename,
-
-            'filepath' => $filepath,
-
-            'files_included' => (bool)$bc->get_include_files(),
-
-            'metadata' => $metadata,
-
-            'transfer' => [
-                'success' => true,
-                'destination_url' => destination_client::RECEIVER,
-                'http_code' => $http_code,
-                'response' => $destination_data,
-            ],
-
-            'logs' => [
-                'Backup created successfully.',
-                'MBZ file saved to temporary storage.',
-                'Metadata generated successfully.',
-                'MBZ uploaded to destination server.',
-                'Destination accepted the backup.',
-            ],
-
-            'cleanup' => [
-                'success' => $origin_cleanup_status === 'success',
-
-                'message' => $cleanup_result['message'] ?? '',
-
-                'course_cleanup_status' => $course_cleanup_status ?? 'pending',
-
-                'recyclebin_cleanup_status' => $recyclebin_cleanup_status ?? 'pending',
-
-                'user_cleanup_status' => $user_cleanup_status ?? 'pending',
-
-                'logs' => $origin_cleanup_logs,
-            ],
-
-            'backup_settings' => [
-                'users' => true,
-                'anonymize' => false,
-                'role_assignments' => true,
-                'activities' => true,
-                'blocks' => true,
-                'files' => true,
-                'filters' => true,
-                'comments' => true,
-                'badges' => true,
-                'calendarevents' => true,
-                'userscompletion' => true,
-                'logs' => true,
-                'grade_histories' => true,
-                'questionbank' => true,
-                'groups' => true,
-                'competencies' => true,
-                'customfield' => true,
-                'contentbankcontent' => true,
-                'xapistate' => true,
-                'legacyfiles' => true,
-            ],
-
-        ];
-
+        return coursemigrator_finish_cleanup($courseid, $migrationid, $filepath);
     } catch (Throwable $e) {
-
-        // http_response_code(500);
-        // return [
-        //     'success' => false,
-        //     'courseid' => $courseid,
-        //     'message' => $e->getMessage(),
-        // ]);
-
-
-
+        $record = $DB->get_record('course_migrator', ['id' => $migrationid], 'backup_status,destination_status', MUST_EXIST);
         $message = $e->getMessage();
-        if ($transfer !== null) {
-            $message .= ' SFTP transfer ID: ' . $transfer['id'] . '.';
+        $updates = ['id' => $migrationid, 'error_message' => $message, 'updated_at' => time()];
+        if ($record->backup_status !== 'success') {
+            $updates += ['backup_status' => 'failed', 'backup_message' => $message];
+        } else if ($record->destination_status !== 'success') {
+            $updates += ['destination_status' => 'failed', 'destination_message' => $message];
         }
-
-        if (!empty($migrationid)) {
-            try {
-                $updates = [
-                    'id' => $migrationid,
-                    'updated_at' => time(),
-                ];
-
-                if ($backupcreated) {
-                    // MBZ creation succeeded; a later step failed.
-                    $updates['backup_status'] = 'success';
-                    $updates['backup_message'] = 'Backup created successfully.';
-                    $updates['destination_status'] = 'failed';
-                    $updates['destination_message'] = $message;
-                } else {
-                    $updates['backup_status'] = 'failed';
-                    $updates['backup_message'] = $message;
-                }
-
-                $updates['error_message'] = $message;
-
-                $DB->update_record('course_migrator', (object)$updates);
-
-            } catch (Throwable $dbexception) {
-
-                // debugging(
-                //     'Course Migrator could not update failure status: ' .
-                //     $dbexception->getMessage(),
-                //     DEBUG_DEVELOPER
-                // );
-
-                error_log(
-                    '[Course Migrator] Failed to update migration error status. ' .
-                    'Migration ID: ' . (int)$migrationid .
-                    '. Error: ' . $dbexception->getMessage()
-                );
-
-            }
-        }
-
-        return [
-            'success' => false,
-            'courseid' => $courseid,
-            'message' => $message,
-        ];
-
+        $DB->update_record('course_migrator', $updates);
+        return ['success' => false, 'message' => $message];
     } finally {
         if ($filepath !== null && is_file($filepath)) {
             @unlink($filepath);
         }
+    }
+}
 
-        if ($bc) {
-            $bc->destroy();
+/** Check the full comparison against the counts saved with the backup. */
+function coursemigrator_counts_verified(array $counts, array $comparison): bool {
+    foreach (['enrolled_users', 'course_files', 'students_private_files', 'activities',
+        'attendance_activities', 'attendance_sessions', 'feedback_activities'] as $key) {
+        $expected = filter_var($counts[$key] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+        if ($expected === false || $expected !== filter_var($comparison[$key]['source'] ?? null, FILTER_VALIDATE_INT)
+                || $expected !== filter_var($comparison[$key]['destination'] ?? null, FILTER_VALIDATE_INT)
+                || empty($comparison[$key]['match'])) {
+            return false;
         }
     }
+    return true;
+}
+
+/** Complete Origin cleanup after the verified restore. The caller holds the course lock. */
+function coursemigrator_finish_cleanup(int $courseid, int $migrationid, string $filepath = ''): array {
+    global $DB;
+
+    $record = $DB->get_record('course_migrator', ['id' => $migrationid, 'source_course_id' => $courseid], '*', MUST_EXIST);
+    if ($record->backup_status !== 'success' || $record->destination_status !== 'success'
+            || $record->verification_status !== 'success' || (int)$record->destination_course_id <= 1) {
+        throw new RuntimeException('Origin cleanup requires a verified Destination restore.');
+    }
+    if ($record->course_cleanup_status === 'success') {
+        return ['success' => true, 'message' => 'Backup transferred and verified. Origin course cleanup was already completed.'];
+    }
+
+    require_once(__DIR__ . '/cleanup.php');
+    $cleanup = cleanup_course($courseid, $filepath);
+    $deleted = !empty($cleanup['course_deleted']);
+    $recycledeleted = !empty($cleanup['recyclebin_deleted']);
+    $updates = [
+        'id' => $migrationid,
+        'course_cleanup_status' => $deleted ? 'success' : 'failed',
+        'course_cleanup_message' => $deleted ? 'Origin course deleted successfully.' : ($cleanup['error'] ?? $cleanup['message']),
+        'recyclebin_cleanup_status' => $recycledeleted ? 'success' : 'failed',
+        'recyclebin_cleanup_message' => $recycledeleted ? 'Course permanently deleted from the Recycle Bin.'
+            : 'Course could not be permanently deleted from the Recycle Bin.',
+        'updated_at' => time(),
+    ];
+    if ($deleted && $record->user_cleanup_status === 'pending') {
+        $updates += [
+            'user_cleanup_status' => 'skipped',
+            'user_cleanup_message' => 'User cleanup is handled by the separate scheduled task.',
+        ];
+    }
+    $DB->update_record('course_migrator', $updates);
+    $success = $deleted && $recycledeleted && !empty($cleanup['temp_cleanup']['success']);
+    return [
+        'success' => $success,
+        'message' => $success ? 'Backup transferred and verified. Origin cleanup completed.'
+            : 'Backup transferred and verified. Check the Migration Report for Origin cleanup errors.',
+    ];
 }

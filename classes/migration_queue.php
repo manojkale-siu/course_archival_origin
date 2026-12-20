@@ -88,59 +88,46 @@ final class migration_queue {
         return $DB->record_exists_select('course_migrator_approval', "category_id $sql AND approval_status = :status", $params);
     }
 
-    public static function enqueue(int $courseid, int $userid): bool {
+    public static function start_https(int $courseid, int $userid): array {
         global $DB;
 
-        $course = $DB->get_record('course', ['id' => $courseid], 'id,fullname,shortname,category');
-        if (!$course || !self::approved($course)
-                || !has_capability('moodle/backup:backupcourse', \context_course::instance($courseid), $userid)) {
-            return false;
-        }
         $lock = self::lock($courseid);
         if (!$lock) {
-            return false;
+            return ['success' => false, 'message' => 'A migration is already running for this course.'];
         }
         try {
+            $course = $DB->get_record('course', ['id' => $courseid], 'id,fullname,shortname,category');
+            if (!$course || !self::approved($course)
+                    || !has_capability('moodle/backup:backupcourse', \context_course::instance($courseid), $userid)) {
+                return ['success' => false, 'message' => 'This course is unavailable, unapproved, or you cannot back it up.'];
+            }
             $records = $DB->get_records('course_migrator', ['source_course_id' => $courseid], 'id DESC', '*', 0, 1);
             $record = reset($records);
-            // An existing backup belongs to recovery. Do not create another one from the browser.
-            if ($record && ($record->backup_status === 'success' || $record->destination_status === 'success')) {
-                return false;
+            if ($DB->record_exists('course_migrator', ['source_course_id' => $courseid, 'destination_status' => 'success'])) {
+                return ['success' => false, 'message' => 'Destination already restored this course. Check the Migration Report.'];
             }
-
-            $transaction = $DB->start_delegated_transaction();
-            try {
-                if (!$record) {
-                    $id = $DB->insert_record('course_migrator', [
-                        'source_course_id' => $courseid,
-                        'source_course_fullname' => $course->fullname,
-                        'source_course_shortname' => $course->shortname,
-                        'backup_requested_by' => $userid,
-                        'backup_message' => 'Migration queued for background processing.',
-                        'created_at' => time(),
-                        'updated_at' => time(),
-                    ]);
-                } else {
-                    $id = $record->id;
-                    $DB->update_record('course_migrator', [
-                        'id' => $id,
-                        'backup_status' => 'pending',
-                        'backup_requested_by' => $userid,
-                        'backup_message' => 'Migration queued for background processing.',
-                        'updated_at' => time(),
-                    ]);
-                }
-
-                $task = new migrate_course();
-                $task->set_userid($userid);
-                $task->set_custom_data(['migrationid' => (int)$id, 'courseid' => $courseid]);
-                $task->set_next_run_time(self::next_nightly_run());
-                \core\task\manager::queue_adhoc_task($task, true);
-                $transaction->allow_commit();
-            } catch (\Exception $e) {
-                $transaction->rollback($e);
+            if ($record && ($record->backup_status === 'success' || !empty($record->mbz_filename))) {
+                return ['success' => false, 'message' => 'A saved backup already exists. Check recovery in the Migration Report.'];
             }
-            return true;
+            $updates = [
+                'backup_requested_by' => $userid,
+                'backup_status' => 'pending',
+                'backup_message' => 'Starting backup from Migration.',
+                'updated_at' => time(),
+            ];
+            if ($record) {
+                $id = (int)$record->id;
+                $DB->update_record('course_migrator', ['id' => $id] + $updates);
+            } else {
+                $id = $DB->insert_record('course_migrator', $updates + [
+                    'source_course_id' => $courseid,
+                    'source_course_fullname' => $course->fullname,
+                    'source_course_shortname' => $course->shortname,
+                    'created_at' => time(),
+                ]);
+            }
+            require_once(__DIR__ . '/../migration_worker.php');
+            return coursemigrator_run_backup($courseid, $id);
         } finally {
             $lock->release();
         }
