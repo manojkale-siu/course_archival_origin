@@ -650,16 +650,49 @@ echo $OUTPUT->header();
 #revoke-approvals-dialog {
     width: min(42rem, calc(100% - 2rem));
     max-height: calc(100% - 2rem);
-    overflow-y: auto;
+    padding: 0;
     background: var(--bs-body-bg, #fff);
     color: var(--bs-body-color, #212529);
 }
 #revoke-approvals-dialog::backdrop {
     background: rgba(0, 0, 0, 0.55);
 }
-#revoke-approval-options {
-    max-height: 45vh;
+#revoke-approvals-form {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: calc(100vh - 2rem - 2px);
+    max-height: calc(100dvh - 2rem - 2px);
+    padding: clamp(0.75rem, 3vw, 1.5rem);
+}
+#revoke-approvals-form > :not(#revoke-approval-scroll) {
+    flex-shrink: 0;
+}
+#revoke-approval-scroll {
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
+}
+#revoke-approval-fields {
+    min-width: 0;
+}
+#revoke-approval-options .revoke-approval-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    cursor: pointer;
+}
+#revoke-approval-options .revoke-approval-checkbox {
+    position: static;
+    appearance: auto;
+    flex: 0 0 auto;
+    width: 1rem;
+    height: 1rem;
+    margin: 0.2em 0 0;
+}
+#revoke-approval-options .revoke-approval-row > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 </style>
 
@@ -790,7 +823,7 @@ echo $OUTPUT->header();
 </div>
 
 <?php $approvalcomponent = 'local_coursemigrator_origin'; ?>
-<dialog id="revoke-approvals-dialog" class="border rounded shadow p-4" aria-labelledby="revoke-approvals-title">
+<dialog id="revoke-approvals-dialog" class="border rounded shadow" aria-labelledby="revoke-approvals-title">
     <form id="revoke-approvals-form">
         <h2 class="h4 mb-3" id="revoke-approvals-title"><?= get_string('revokeapprovals', $approvalcomponent) ?></h2>
         <label class="form-label" for="revoke-approval-type"><?= get_string('approvaltype', $approvalcomponent) ?></label>
@@ -799,10 +832,12 @@ echo $OUTPUT->header();
             <option value="courses"><?= get_string('approvedindividualcourses', $approvalcomponent) ?></option>
         </select>
         <p id="revoke-approval-message" role="status" hidden></p>
-        <fieldset id="revoke-approval-fields">
-            <legend class="visually-hidden"><?= get_string('revokeselect', $approvalcomponent) ?></legend>
-            <div id="revoke-approval-options"></div>
-        </fieldset>
+        <div id="revoke-approval-scroll">
+            <fieldset id="revoke-approval-fields">
+                <legend class="sr-only visually-hidden"><?= get_string('revokeselect', $approvalcomponent) ?></legend>
+                <div id="revoke-approval-options"></div>
+            </fieldset>
+        </div>
         <div class="d-flex flex-wrap justify-content-end gap-2 mt-3">
             <button type="button" id="cancel-revoke-approvals" class="btn btn-secondary"><?= get_string('cancel') ?></button>
             <button type="submit" id="confirm-revoke-approvals" class="btn btn-danger" disabled>
@@ -845,6 +880,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const dialog = document.getElementById('revoke-approvals-dialog');
     const form = document.getElementById('revoke-approvals-form');
     const type = document.getElementById('revoke-approval-type');
+    const approvalScroll = document.getElementById('revoke-approval-scroll');
     const choices = document.getElementById('revoke-approval-options');
     const fields = document.getElementById('revoke-approval-fields');
     const message = document.getElementById('revoke-approval-message');
@@ -874,10 +910,10 @@ document.addEventListener('DOMContentLoaded', function () {
         showMessage(records.length ? '' : (type.value === 'categories' ? messages.emptyCategories : messages.emptyCourses));
         records.forEach(function (record) {
             const label = document.createElement('label');
-            label.className = 'd-flex align-items-start gap-2 mb-2 p-2 border rounded';
+            label.className = 'revoke-approval-row mb-2 p-2 border rounded';
             const checkbox = document.createElement('input');
             checkbox.type = 'checkbox';
-            checkbox.className = 'form-check-input flex-shrink-0';
+            checkbox.className = 'revoke-approval-checkbox';
             checkbox.value = record.approvalid;
             const text = document.createElement('span');
             text.textContent = record.name ? record.name + ' (' + record.shortname + ')' : record.path;
@@ -890,6 +926,7 @@ document.addEventListener('DOMContentLoaded', function () {
             label.append(checkbox, text);
             choices.append(label);
         });
+        approvalScroll.scrollTop = 0;
         updateRevokeControls();
     }
 
