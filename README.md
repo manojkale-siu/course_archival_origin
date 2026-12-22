@@ -14,6 +14,12 @@ Installation creates missing migration and approval tables and reuses existing t
 
 When switching from the standalone deployment, update links from `/attendance-report/coursemigrator/` and disable the old standalone cron entry. If you installed the earlier Origin plugin as `local_coursemigrator`, uninstall that Origin plugin before installing `local_coursemigrator_origin`. Moodle treats them as separate plugins.
 
+## Approval review and revocation
+
+On **Director Approval**, **Revoke Selected Approvals** opens a fresh list of active approvals. It opens on directly approved categories. Switch to **Individually approved courses** to revoke an individual course approval. Select the approvals in that dialog and confirm. A course can remain eligible through another approved category after its individual approval is revoked.
+
+On **Migration**, **Approved categories and courses** opens a read-only view of both lists. **Print to PDF** opens the browser print dialog, where you can choose **Save as PDF**.
+
 ## Scheduled user cleanup
 
 Moodle registers **Course Migrator user cleanup** automatically. The implementation is in `classes/task/user_cleanup_cron.php`. It runs daily at 12:05 AM in the Moodle server timezone through the standard Moodle cron. Find it under **Site administration → Server → Scheduled tasks**.

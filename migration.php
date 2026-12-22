@@ -127,9 +127,12 @@ echo $OUTPUT->header();
 <h2> Course Archival & Cleanup Manager </h2>
 
 <!-- Note added here -->
-<div class="mb-3">
+<div class="d-flex flex-wrap gap-2 mb-3">
     <a class="btn btn-secondary" href="<?= new moodle_url('/local/coursemigrator_origin/coursemigrator_report.php') ?>">
         <?= get_string('migrationreport', 'local_coursemigrator_origin') ?>
+    </a>
+    <a class="btn btn-secondary" href="<?= new moodle_url('/local/coursemigrator_origin/approved.php') ?>">
+        <?= get_string('approvedcategoriesandcourses', 'local_coursemigrator_origin') ?>
     </a>
 </div>
 

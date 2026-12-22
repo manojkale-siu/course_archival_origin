@@ -16,6 +16,7 @@
  */
 
 use local_coursemigrator_origin\access;
+use local_coursemigrator_origin\approvals;
 
 require_once(__DIR__ . '/../../config.php');
 
@@ -334,12 +335,9 @@ if (optional_param('ajax', '', PARAM_ALPHA) === 'children') {
 
     $parentid = required_param('parentid', PARAM_INT);
 
-    $parent = $DB->get_record(
-        'course_categories',
-        ['id' => $parentid],
-        'id',
-        MUST_EXIST
-    );
+    if ($parentid !== 0) {
+        $DB->get_record('course_categories', ['id' => $parentid], 'id', MUST_EXIST);
+    }
 
     $categories = $DB->get_records(
         'course_categories',
@@ -401,106 +399,8 @@ if (optional_param('ajax', '', PARAM_ALPHA) === 'children') {
 $successmessage = '';
 $errormessage = '';
 
-/**
- * Process revocation of selected category/course approvals.
- * This version does not check migration status.
- */
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && optional_param('revoke', 0, PARAM_BOOL)) {
-
-    require_sesskey();
-
-    $categoryids = array_unique(array_map(
-        'intval',
-        optional_param_array('categoryids', [], PARAM_INT)
-    ));
-
-    $courseids = array_unique(array_map(
-        'intval',
-        optional_param_array('courseids', [], PARAM_INT)
-    ));
-
-    if (empty($categoryids) && empty($courseids)) {
-        $errormessage = 'Select at least one category or course to revoke.';
-    } else {
-        $now = time();
-        $revokedcount = 0;
-        $transaction = $DB->start_delegated_transaction();
-
-        try {
-            // Revoke selected category approvals.
-            foreach ($categoryids as $categoryid) {
-                $approval = $DB->get_record(
-                    'course_migrator_approval',
-                    ['category_id' => $categoryid],
-                    '*',
-                    IGNORE_MISSING
-                );
-
-                if ($approval && $approval->approval_status === 'approved') {
-                    $approval->approval_status = 'revoked';
-                    $approval->revoked_by = (int) $USER->id;
-                    $approval->revoked_at = $now;
-                    $approval->comments = 'Approval revoked by Director.';
-                    $approval->updated_at = $now;
-
-                    $DB->update_record(
-                        'course_migrator_approval',
-                        $approval
-                    );
-
-                    $revokedcount++;
-                }
-            }
-
-            // Revoke selected individual course approvals.
-            foreach ($courseids as $courseid) {
-                $approval = $DB->get_record(
-                    'course_migrator_approval',
-                    ['approved_course_id' => $courseid],
-                    '*',
-                    IGNORE_MISSING
-                );
-
-                if ($approval && $approval->approval_status === 'approved') {
-                    $approval->approval_status = 'revoked';
-                    $approval->revoked_by = (int) $USER->id;
-                    $approval->revoked_at = $now;
-                    $approval->comments = 'Course approval revoked by Director.';
-                    $approval->updated_at = $now;
-
-                    $DB->update_record(
-                        'course_migrator_approval',
-                        $approval
-                    );
-
-                    $revokedcount++;
-                }
-            }
-
-            $transaction->allow_commit();
-
-            $successmessage = $revokedcount . ' approval(s) revoked successfully.';
-
-        } catch (Throwable $e) {
-            
-            error_log(
-                '[Course Migrator] Approval revocation failed. ' .
-                'Director ID: ' . (int)$USER->id .
-                '. Error: ' . $e->getMessage()
-            );
-            
-            $transaction->rollback($e);
-            
-            $errormessage = 'Unable to revoke the selected approvals due to a technical error. Please try again.';
-        }
-    }
-}
-
-// ---------------------------------------------------------
-// 3. Process approval submission.
-// ---------------------------------------------------------
-
-else if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+// The approval form and the AJAX revocation endpoint submit independently.
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && optional_param('approve', 0, PARAM_BOOL)) {
     require_sesskey();
 
     $categoryids = optional_param_array(
@@ -527,9 +427,11 @@ else if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $errormessage = 'Please select at least one category or course.';
     } else {
         $now = time();
-        $transaction = $DB->start_delegated_transaction();
 
         try {
+            $lock = approvals::lock();
+            $transaction = $DB->start_delegated_transaction();
+
             // Save selected category approvals.
             foreach ($categoryids as $categoryid) {
                 $category = $DB->get_record(
@@ -669,10 +571,15 @@ else if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 '. Error: ' . $e->getMessage()
             );
             
-            $transaction->rollback($e);
+            if (isset($transaction)) {
+                $transaction->rollback($e);
+            }
             
             $errormessage = 'Unable to save the selected approvals due to a technical error. Please try again.';
-            
+        } finally {
+            if (isset($lock)) {
+                $lock->release();
+            }
         }
     }
 }
@@ -738,6 +645,23 @@ foreach ($courses as $course) {
 echo $OUTPUT->header();
 
 ?>
+
+<style>
+#revoke-approvals-dialog {
+    width: min(42rem, calc(100% - 2rem));
+    max-height: calc(100% - 2rem);
+    overflow-y: auto;
+    background: var(--bs-body-bg, #fff);
+    color: var(--bs-body-color, #212529);
+}
+#revoke-approvals-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.55);
+}
+#revoke-approval-options {
+    max-height: 45vh;
+    overflow-y: auto;
+}
+</style>
 
 <div class="container-fluid py-4">
 
@@ -840,16 +764,13 @@ echo $OUTPUT->header();
             </span>
             
             
-            <button type="submit"
-                    name="revoke"
-                    value="1"
-                    class="btn btn-outline-danger"
-                    onclick="return confirm('Revoke approval for the selected categories and courses?');">
+            <button type="button" id="open-revoke-approvals" class="btn btn-outline-danger">
                 <i class="fa fa-ban me-1"></i>
-                Revoke Selected Approvals
+                <?= get_string('revokeapprovals', 'local_coursemigrator_origin') ?>
             </button>
                 
             <button type="submit"
+                    id="submit-approvals"
                     class="btn btn-success"
                     <?php echo empty($categories) ? 'disabled' : ''; ?>>
                 <i class="fa fa-check-circle me-1"></i>
@@ -861,19 +782,39 @@ echo $OUTPUT->header();
         <input type="hidden"
                name="sesskey"
                value="<?php echo s(sesskey()); ?>">
+        <input type="hidden" name="approve" value="1">
 
     </form>
+    <div class="alert mt-3" id="revoke-approvals-result" role="status" hidden></div>
 
 </div>
+
+<?php $approvalcomponent = 'local_coursemigrator_origin'; ?>
+<dialog id="revoke-approvals-dialog" class="border rounded shadow p-4" aria-labelledby="revoke-approvals-title">
+    <form id="revoke-approvals-form">
+        <h2 class="h4 mb-3" id="revoke-approvals-title"><?= get_string('revokeapprovals', $approvalcomponent) ?></h2>
+        <label class="form-label" for="revoke-approval-type"><?= get_string('approvaltype', $approvalcomponent) ?></label>
+        <select class="form-select mb-3" id="revoke-approval-type">
+            <option value="categories"><?= get_string('approvedcategories', $approvalcomponent) ?></option>
+            <option value="courses"><?= get_string('approvedindividualcourses', $approvalcomponent) ?></option>
+        </select>
+        <p id="revoke-approval-message" role="status" hidden></p>
+        <fieldset id="revoke-approval-fields">
+            <legend class="visually-hidden"><?= get_string('revokeselect', $approvalcomponent) ?></legend>
+            <div id="revoke-approval-options"></div>
+        </fieldset>
+        <div class="d-flex flex-wrap justify-content-end gap-2 mt-3">
+            <button type="button" id="cancel-revoke-approvals" class="btn btn-secondary"><?= get_string('cancel') ?></button>
+            <button type="submit" id="confirm-revoke-approvals" class="btn btn-danger" disabled>
+                <?= get_string('revokeapprovals', $approvalcomponent) ?>
+            </button>
+        </div>
+    </form>
+</dialog>
 
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const tree = document.querySelector('.category-tree');
-    
-    if (!tree) {
-        return;
-    }
-    
     function updatePartialCheckboxes(container) {
         container.querySelectorAll(
             '.category-checkbox[data-partial="1"]'
@@ -881,8 +822,6 @@ document.addEventListener('DOMContentLoaded', function () {
             checkbox.indeterminate = true;
         });
     }
-    
-    updatePartialCheckboxes(tree);
 
     const endpoint = <?php
         echo json_encode(
@@ -893,6 +832,165 @@ document.addEventListener('DOMContentLoaded', function () {
     ?>;
 
     const sesskey = <?php echo json_encode(sesskey()); ?>;
+
+    const approvalEndpoint = <?= json_encode((new moodle_url('/local/coursemigrator_origin/approval_ajax.php'))->out(false), JSON_HEX_TAG) ?>;
+    const messages = <?= json_encode([
+        'loading' => get_string('loading', 'admin'),
+        'loadFailed' => get_string('approvalsloadfailed', $approvalcomponent),
+        'revokeFailed' => get_string('revokefailed', $approvalcomponent),
+        'emptyCategories' => get_string('noapprovedcategories', $approvalcomponent),
+        'emptyCourses' => get_string('noapprovedcourses', $approvalcomponent),
+        'refreshFailed' => get_string('approvalrefreshfailed', $approvalcomponent),
+    ], JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+    const dialog = document.getElementById('revoke-approvals-dialog');
+    const form = document.getElementById('revoke-approvals-form');
+    const type = document.getElementById('revoke-approval-type');
+    const choices = document.getElementById('revoke-approval-options');
+    const fields = document.getElementById('revoke-approval-fields');
+    const message = document.getElementById('revoke-approval-message');
+    const result = document.getElementById('revoke-approvals-result');
+    const openButton = document.getElementById('open-revoke-approvals');
+    const cancelButton = document.getElementById('cancel-revoke-approvals');
+    const confirmButton = document.getElementById('confirm-revoke-approvals');
+    let approvals = null;
+    let busy = false;
+
+    function showMessage(text, error = false) {
+        message.textContent = text;
+        message.className = error ? 'text-danger' : 'text-muted';
+        message.hidden = !text;
+    }
+
+    function updateRevokeControls() {
+        type.disabled = busy || !approvals;
+        fields.disabled = busy;
+        cancelButton.disabled = busy;
+        confirmButton.disabled = busy || !choices.querySelector('input:checked');
+    }
+
+    function showChoices() {
+        const records = approvals[type.value];
+        choices.replaceChildren();
+        showMessage(records.length ? '' : (type.value === 'categories' ? messages.emptyCategories : messages.emptyCourses));
+        records.forEach(function (record) {
+            const label = document.createElement('label');
+            label.className = 'd-flex align-items-start gap-2 mb-2 p-2 border rounded';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.className = 'form-check-input flex-shrink-0';
+            checkbox.value = record.approvalid;
+            const text = document.createElement('span');
+            text.textContent = record.name ? record.name + ' (' + record.shortname + ')' : record.path;
+            if (record.name) {
+                const path = document.createElement('small');
+                path.className = 'd-block text-muted';
+                path.textContent = record.path;
+                text.append(path);
+            }
+            label.append(checkbox, text);
+            choices.append(label);
+        });
+        updateRevokeControls();
+    }
+
+    async function requestApprovals(action, failure, ids = []) {
+        const body = new URLSearchParams({action: action, sesskey: sesskey});
+        ids.forEach(function (id) {
+            body.append('approvalids[]', id);
+        });
+        const response = await fetch(approvalEndpoint, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {'Accept': 'application/json'},
+            body: body
+        });
+        if (response.redirected || !(response.headers.get('Content-Type') || '').includes('application/json')) {
+            throw new Error(failure);
+        }
+        const data = await response.json();
+        if (!response.ok || data.error) {
+            throw new Error(data.message || failure);
+        }
+        return data;
+    }
+
+    openButton.addEventListener('click', async function () {
+        approvals = null;
+        type.value = 'categories';
+        choices.replaceChildren();
+        showMessage(messages.loading);
+        busy = true;
+        updateRevokeControls();
+        dialog.showModal();
+        try {
+            approvals = await requestApprovals('list', messages.loadFailed);
+            showChoices();
+        } catch (error) {
+            showMessage(messages.loadFailed, true);
+        } finally {
+            busy = false;
+            updateRevokeControls();
+            (type.disabled ? cancelButton : type).focus();
+        }
+    });
+    cancelButton.addEventListener('click', function () {
+        dialog.close();
+    });
+    dialog.addEventListener('cancel', function (event) {
+        if (busy) {
+            event.preventDefault();
+        }
+    });
+    type.addEventListener('change', showChoices);
+    choices.addEventListener('change', updateRevokeControls);
+    form.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        const ids = Array.from(choices.querySelectorAll('input:checked'), function (checkbox) {
+            return checkbox.value;
+        });
+        if (busy || !ids.length) {
+            return;
+        }
+        busy = true;
+        updateRevokeControls();
+        showMessage(messages.loading);
+        try {
+            const data = await requestApprovals('revoke', messages.revokeFailed, ids);
+            if (tree) {
+                const approveButton = document.getElementById('submit-approvals');
+                approveButton.disabled = true;
+                try {
+                    const url = new URL(endpoint);
+                    url.searchParams.set('ajax', 'children');
+                    url.searchParams.set('parentid', '0');
+                    url.searchParams.set('sesskey', sesskey);
+                    const response = await fetch(url, {credentials: 'same-origin'});
+                    if (!response.ok || response.redirected) {
+                        throw new Error(messages.refreshFailed);
+                    }
+                    tree.innerHTML = await response.text();
+                    updatePartialCheckboxes(tree);
+                    approveButton.disabled = false;
+                } catch (error) {
+                    data.message += ' ' + messages.refreshFailed;
+                }
+            }
+            result.className = 'alert alert-info mt-3';
+            result.textContent = data.message;
+            result.hidden = false;
+            dialog.close();
+        } catch (error) {
+            showMessage(error.message, true);
+        } finally {
+            busy = false;
+            updateRevokeControls();
+        }
+    });
+
+    if (!tree) {
+        return;
+    }
+    updatePartialCheckboxes(tree);
 
     tree.addEventListener('click', async function (event) {
         const button = event.target.closest('.tree-toggle');
