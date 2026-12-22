@@ -54,6 +54,9 @@ Saved connection settings take precedence over the legacy Moodle configuration. 
 ## Migration page and scheduled recovery
 
 On `migration.php`, **Backup Selected Courses** starts each approved course immediately. The page displays a popup with the success or error for each selected course. After a confirmed restore and seven matching metadata counts, Origin completes course and Recycle Bin cleanup. The Migration Report shows each stage and its messages.
+If the HTTPS restore response omits the Moodle Private files count, the report shows the restore as successful and verification as pending. The verification task checks all seven counts before cleanup.
+
+In **Migration Report**, use **Migration status** to show records with any pending stage, any error stage, or either. The report shows 30 records per page and applies the selected filter to CSV export.
 
 Moodle registers the following recovery tasks under **Site administration → Server → Scheduled tasks**. They scan every five minutes by default and queue independent ad hoc jobs for individual courses.
 
@@ -63,3 +66,30 @@ Moodle registers the following recovery tasks under **Site administration → Se
 4. **Course Migrator user cleanup** stays on its separate daily schedule and handles user accounts.
 
 The browser and cron jobs use a per-course lock. Courses advance by their own recorded statuses, so one course's failure does not block another. Existing queued backup and Destination jobs are picked up after the upgrade. Recovery activity is available in Moodle task logs and in `logs/migration_recovery_cron.log` beside `public_html` or under Moodle's data directory.
+
+## Troubleshooting recovery and file verification
+
+- **Source course or approval.** An approved course can be archived while hidden or under a hidden category. If the source course exists, check its individual approval or its current category path in Director Approval. A course moved out of an approved branch needs an approval that covers its new location.
+- **Ambiguous receipt.** Destination found more than one record for the same source and backup identity. Compare the matching Destination receipts and confirm which restore and archived MBZ are valid.
+- **Different backup.** Destination found a successful restore for the source course under a different backup identity. Compare that course and archive with the intended backup. The two receipt conflicts require review before retrying, since another restore could duplicate the course.
+- **Course files.** This is a count of Moodle database records in the course context and its descendants. Both sites exclude directory placeholders, the `backup/course` file area, and the generated combined PDFs and page images from Assign feedback. Moodle constructs the MBZ from file areas selected by its backup steps, such as resources and assignment submissions. Compare the grouped counts below with `files.xml` inside the saved MBZ. If files were missing from the MBZ, check the Origin file store and backup support for the affected activity. If the files are present in the MBZ, review the Destination restore logs and the affected activity's restore support.
+- **Moodle Private files.** This count comes from the accounts enrolled in the course. Their personal Private files area is outside the standard course MBZ. A mismatch retains the Origin course and requires a separate, authorized retention or migration decision for those files. [Moodle Private files](https://docs.moodle.org/405/en/Private_files)
+
+Run this read-only comparison on both sites. Use each site's Moodle table prefix and the local course ID on each site.
+
+```sql
+SET @course_id = 123;
+
+SELECT f.component, f.filearea, COUNT(*) AS file_count
+FROM mdl_context root
+JOIN mdl_context ctx
+  ON ctx.id = root.id OR ctx.path LIKE CONCAT(root.path, '/%')
+JOIN mdl_files f ON f.contextid = ctx.id
+WHERE root.contextlevel = 50
+  AND root.instanceid = @course_id
+  AND f.filename <> '.'
+  AND NOT (f.component = 'assignfeedback_editpdf' AND f.filearea IN ('combined', 'pages'))
+  AND NOT (f.component = 'backup' AND f.filearea = 'course')
+GROUP BY f.component, f.filearea
+ORDER BY f.component, f.filearea;
+```

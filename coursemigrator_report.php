@@ -71,9 +71,9 @@ if (!$tablemanager->table_exists(
 // Pagination
 // ---------------------------------------------------------
 
-$perpage = 10;
+$perpage = 30;
 
-$page = optional_param('page', 0, PARAM_INT);
+$page = max(0, optional_param('page', 0, PARAM_INT));
 
 // $totalrecords = $DB->count_records('course_migrator'); // we are using this later for filtering so that is why it is commented.
 
@@ -90,6 +90,16 @@ $program = optional_param('program', '', PARAM_RAW_TRIMMED);
 $batch = optional_param('batch', '', PARAM_RAW_TRIMMED);
 $semester = optional_param('semester', '', PARAM_RAW_TRIMMED);
 $specialization = optional_param('specialization', '', PARAM_RAW_TRIMMED);
+$statusfilter = optional_param('statusfilter', '', PARAM_ALPHA);
+$statusfilters = [
+    '' => [],
+    'pending' => ['pending'],
+    'errors' => ['failed', 'error'],
+    'attention' => ['pending', 'failed', 'error'],
+];
+if (!isset($statusfilters[$statusfilter])) {
+    $statusfilter = '';
+}
 
 
 $institutes = $DB->get_records_sql(
@@ -167,6 +177,24 @@ if ($semester !== '') {
 if ($specialization !== '') {
     $where[] = 'specialization = :specialization';
     $params['specialization'] = $specialization;
+}
+
+if ($statusfilters[$statusfilter]) {
+    $statusconditions = [];
+    $statuscolumns = [
+        'backup_status',
+        'destination_status',
+        'verification_status',
+        'course_cleanup_status',
+        'recyclebin_cleanup_status',
+        'user_cleanup_status',
+    ];
+    foreach ($statuscolumns as $index => $column) {
+        [$insql, $statusparams] = $DB->get_in_or_equal($statusfilters[$statusfilter], SQL_PARAMS_NAMED, 'stage' . $index);
+        $statusconditions[] = "$column $insql";
+        $params += $statusparams;
+    }
+    $where[] = '(' . implode(' OR ', $statusconditions) . ')';
 }
 
 $where_sql = empty($where)
@@ -360,6 +388,7 @@ function migration_status_badge(?string $status): string
             break;
 
         case 'failed':
+        case 'error':
             $class = 'badge bg-danger';
             break;
 
@@ -630,6 +659,17 @@ echo $OUTPUT->header();
                 </div>
     
     
+                <div class="mt-3">
+                    <label for="statusfilter" class="form-label"><?= get_string('reportstatus', 'local_coursemigrator_origin') ?></label>
+                    <select id="statusfilter" name="statusfilter" class="form-select w-auto">
+                        <?php foreach (array_keys($statusfilters) as $value): ?>
+                            <option value="<?= s($value) ?>" <?= $statusfilter === $value ? 'selected' : '' ?>>
+                                <?= get_string('reportstatus' . ($value ?: 'all'), 'local_coursemigrator_origin') ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
                 <!-- Buttons -->
                 <div class="d-flex justify-content-end gap-2 mt-3">
     
@@ -962,6 +1002,7 @@ echo $OUTPUT->header();
                         'batch' => $batch,
                         'semester' => $semester,
                         'specialization' => $specialization,
+                        'statusfilter' => $statusfilter,
                     ]);
                     
                     echo $OUTPUT->paging_bar(

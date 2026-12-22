@@ -122,8 +122,11 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
 
         $course = ['id' => $destinationid] + ($data['course'] ?? []);
         $comparison = $verification['metadata_verification']['comparison'] ?? [];
+        // The current receiver's HTTPS response omits the account Private files comparison.
+        // The reconciliation endpoint checks all seven counts before cleanup.
+        $needsfullverification = !array_key_exists('students_private_files', $comparison);
         if (empty($verification['success']) || empty($verification['metadata_verification']['success'])
-                || !coursemigrator_counts_verified($metadata['metadata_counts'], $comparison)) {
+                || !coursemigrator_counts_verified($metadata['metadata_counts'], $comparison, $needsfullverification)) {
             migration_recovery::record_unverified($migrationid, $course, $comparison);
             return ['success' => false, 'message' => 'Destination restored the course, but verification failed. Origin course retained.'];
         }
@@ -134,13 +137,21 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
             'destination_course_fullname' => $course['fullname'] ?? null,
             'destination_course_shortname' => $course['shortname'] ?? null,
             'destination_status' => 'success',
-            'destination_message' => $response['response']['message'] ?? 'Destination accepted the backup.',
-            'verification_status' => 'success',
-            'verification_message' => 'Destination confirmed the course restore and all seven metadata counts.',
+            'destination_message' => 'Destination confirmed the course restore.',
+            'verification_status' => $needsfullverification ? 'pending' : 'success',
+            'verification_message' => $needsfullverification
+                ? 'Waiting for the Destination status check to verify all seven counts, including Moodle Private files.'
+                : 'Destination confirmed the course restore and all seven metadata counts.',
             'verification_details' => json_encode($comparison, JSON_INVALID_UTF8_SUBSTITUTE),
             'error_message' => null,
             'updated_at' => time(),
         ]);
+        if ($needsfullverification) {
+            return [
+                'success' => true,
+                'message' => 'Destination restored the course. Verification and Origin cleanup are pending.',
+            ];
+        }
         return coursemigrator_finish_cleanup($courseid, $migrationid, $filepath);
     } catch (Throwable $e) {
         $record = $DB->get_record('course_migrator', ['id' => $migrationid], 'backup_status,destination_status', MUST_EXIST);
@@ -161,9 +172,12 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
 }
 
 /** Check the full comparison against the counts saved with the backup. */
-function coursemigrator_counts_verified(array $counts, array $comparison): bool {
+function coursemigrator_counts_verified(array $counts, array $comparison, bool $privatefilespending = false): bool {
     foreach (['enrolled_users', 'course_files', 'students_private_files', 'activities',
         'attendance_activities', 'attendance_sessions', 'feedback_activities'] as $key) {
+        if ($privatefilespending && $key === 'students_private_files') {
+            continue;
+        }
         $expected = filter_var($counts[$key] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
         if ($expected === false || $expected !== filter_var($comparison[$key]['source'] ?? null, FILTER_VALIDATE_INT)
                 || $expected !== filter_var($comparison[$key]['destination'] ?? null, FILTER_VALIDATE_INT)

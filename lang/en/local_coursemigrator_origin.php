@@ -13,6 +13,11 @@ $string['directoraccessdenied'] = 'Only active Directors can access the Director
 $string['entryaccessdenied'] = 'Course Archival is available to site administrators, Moodle managers, and active Directors.';
 $string['managementaccessdenied'] = 'This page is for migration operators. Directors can access Director Approval and Migration Report.';
 $string['migrationreport'] = 'Migration Report';
+$string['reportstatus'] = 'Migration status';
+$string['reportstatusall'] = 'All statuses';
+$string['reportstatuspending'] = 'Pending';
+$string['reportstatuserrors'] = 'Errors';
+$string['reportstatusattention'] = 'Pending or errors';
 $string['revokeapprovals'] = 'Revoke Selected Approvals';
 $string['approvaltype'] = 'Approval type';
 $string['approvedcategoriesandcourses'] = 'Approved categories and courses';
@@ -42,6 +47,7 @@ $string['cronrunnowwarning'] = 'Browser task runner unavailable';
 $string['cronrunnowwarning_desc'] = 'Moodle uses the PHP passthru function to launch scheduled tasks from the Run now button. The web PHP runtime does not provide this function. A server administrator can run the task with Moodle CLI or review the web PHP configuration.';
 
 $string['processhelp'] = 'If you want to know more about this process or question first read this docs : <a href="https://drive.google.com/drive/folders/1X9lhv81lGm2sHeHkozCSNr0RYpl8B5DC?usp=sharing">Link (click here)</a>';
+$string['migrationprocesshelp'] = 'If you want to know more about this process or question first read this docs : <a href="https://drive.google.com/drive/folders/1X9lhv81lGm2sHeHkozCSNr0RYpl8B5DC?usp=sharing" target="_blank" rel="noopener noreferrer">Link (click here)</a>';
 
 $string['migrationrecoverytask'] = 'Queue pending Course Archival backups';
 $string['destinationstatustask'] = 'Check Course Archival Destination status';

@@ -127,7 +127,7 @@ echo $OUTPUT->header();
 <h2> Course Archival & Cleanup Manager </h2>
 
 <!-- Note added here -->
-<div class="d-flex flex-wrap gap-2 mb-3">
+<div class="d-flex flex-wrap mb-3" style="gap: 0.5rem;">
     <a class="btn btn-secondary" href="<?= new moodle_url('/local/coursemigrator_origin/coursemigrator_report.php') ?>">
         <?= get_string('migrationreport', 'local_coursemigrator_origin') ?>
     </a>
@@ -137,7 +137,7 @@ echo $OUTPUT->header();
 </div>
 
 <p class="alert alert-info">
-    <?= get_string('processhelp', 'local_coursemigrator_origin') ?>
+    <?= get_string('migrationprocesshelp', 'local_coursemigrator_origin') ?>
 </p>
 
 <div class="alert alert-warning approval-notice mb-3" role="status">

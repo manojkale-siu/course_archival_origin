@@ -42,7 +42,7 @@ echo $OUTPUT->header();
 </style>
 
 <main class="container py-3" id="approval-listing">
-    <div class="d-flex flex-wrap gap-2 mb-3" id="approval-print-actions">
+    <div class="d-flex flex-wrap mb-3" id="approval-print-actions" style="gap: 0.5rem;">
         <a class="btn btn-secondary" href="<?= new moodle_url('/local/coursemigrator_origin/migration.php') ?>">
             <?= get_string('backtomigration', $component) ?>
         </a>

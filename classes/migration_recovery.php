@@ -33,8 +33,22 @@ final class migration_recovery {
                 return;
             }
 
+            if ($state === 'ambiguous') {
+                self::destination_review((int)$record->id, 'Destination status: ambiguous. Multiple restore records match this backup. '
+                    . 'Review the matching receipts in the Destination report before retrying.');
+                return;
+            }
+            if ($state === 'different_backup') {
+                self::destination_review((int)$record->id, 'Destination status: different_backup. The source course was restored '
+                    . 'from a different backup. Review that Destination course and its archive before retrying.');
+                return;
+            }
+
             $plan = self::retry_plan($record, $snapshot, $transferid, $state);
             if ($plan !== '') {
+                if (!self::source_for_retry($record, $log)) {
+                    return;
+                }
                 self::note($record->id, 'destination_message', 'Destination status: ' . $state . '. SFTP recovery is eligible.');
                 migration_queue::queue_stage_job(new transfer_backup(), (int)$record->id);
             } else {
@@ -51,14 +65,14 @@ final class migration_recovery {
             if (!self::needs_destination($record)) {
                 return;
             }
-            $course = $DB->get_record('course', ['id' => $record->source_course_id], 'id,category');
-            if (!$course || !migration_queue::approved($course)) {
-                throw new \RuntimeException('The source course is unavailable or its approval was revoked.');
-            }
             [$status, $snapshot, $transferid] = self::status($record);
             $plan = self::retry_plan($record, $snapshot, $transferid, $status['state'] ?? 'unknown');
             if ($plan === '') {
                 $log->write('Destination no longer qualifies for an SFTP retry.');
+                return;
+            }
+            $course = self::source_for_retry($record, $log);
+            if (!$course) {
                 return;
             }
 
@@ -190,6 +204,36 @@ final class migration_recovery {
             ]);
     }
 
+    /** Read the current course and its approval independently of Moodle visibility. */
+    private static function source_for_retry(\stdClass $record, migration_log $log): ?\stdClass {
+        global $DB;
+
+        $courseid = (int)$record->source_course_id;
+        $course = $DB->get_record('course', ['id' => $courseid], 'id,category');
+        if (!$course) {
+            $message = "Origin course ID $courseid was not found. Check the source course and saved backup before retrying.";
+        } else if (!migration_queue::approved($course)) {
+            $message = "Origin course ID $courseid has no active Director approval. "
+                . 'Check the individual approval and its current category path.';
+        } else {
+            return $course;
+        }
+        self::destination_review((int)$record->id, $message);
+        $log->write($message);
+        return null;
+    }
+
+    /** Flag a recovery blocker while retaining the original transfer error and retry timing. */
+    private static function destination_review(int $id, string $message): void {
+        global $DB;
+
+        $DB->update_record('course_migrator', [
+            'id' => $id,
+            'destination_status' => 'failed',
+            'destination_message' => $message,
+        ]);
+    }
+
     private static function status(\stdClass $record): array {
         global $CFG;
 
@@ -306,10 +350,16 @@ final class migration_recovery {
             throw new \RuntimeException('Destination did not confirm a valid restored course ID.');
         }
         $differences = [];
+        $guidance = [];
         foreach ($comparison as $key => $counts) {
             if (empty($counts['match'])) {
                 $differences[] = $key . ' (' . ($counts['source'] ?? 'unknown') . ' → '
                     . ($counts['destination'] ?? 'unknown') . ')';
+                if ($key === 'course_files') {
+                    $guidance[] = 'Compare file counts by component and file area on both sites and review the saved MBZ file manifest.';
+                } else if ($key === 'students_private_files') {
+                    $guidance[] = 'Users’ Moodle Private files belong to their accounts and are outside a standard course backup.';
+                }
             }
         }
         $DB->update_record('course_migrator', [
@@ -321,7 +371,8 @@ final class migration_recovery {
             'destination_message' => 'Destination restored the course.',
             'verification_status' => 'failed',
             'verification_message' => 'Destination verification failed. Origin course retained.'
-                . ($differences ? ' Differences (Origin → Destination): ' . implode(', ', $differences) . '.' : ''),
+                . ($differences ? ' Differences (Origin → Destination): ' . implode(', ', $differences) . '.' : '')
+                . ($guidance ? ' ' . implode(' ', $guidance) : ''),
             'verification_details' => json_encode($comparison, JSON_INVALID_UTF8_SUBSTITUTE),
             'error_message' => null,
             'updated_at' => time(),
