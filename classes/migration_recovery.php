@@ -26,6 +26,7 @@ final class migration_recovery {
                     'destination_course_fullname' => $course['fullname'] ?? null,
                     'destination_course_shortname' => $course['shortname'] ?? null,
                     'destination_status' => 'success',
+                    'transfer_method' => $transferid === '' ? 'https' : 'sftp',
                     'destination_message' => 'Destination restore confirmed by cron.',
                     'error_message' => null,
                     'updated_at' => time(),
@@ -103,6 +104,7 @@ final class migration_recovery {
             $DB->update_record('course_migrator', [
                 'id' => $record->id,
                 'source_snapshot' => $payload,
+                'transfer_method' => 'sftp',
                 'destination_status' => 'pending',
                 'destination_message' => 'Submitting the saved SFTP backup to Destination.',
                 'error_message' => null,
@@ -140,8 +142,9 @@ final class migration_recovery {
                     || !self::counts_match(self::counts($record, $snapshot), $status['source_counts'] ?? [])) {
                 throw new \RuntimeException('Destination did not confirm the saved course and statistics. Origin course retained.');
             }
+            $method = $transferid === '' ? 'https' : 'sftp';
             if ($state === 'unverified') {
-                self::record_unverified((int)$record->id, $course, $status['mismatches'] ?? []);
+                self::record_unverified((int)$record->id, $course, $status['mismatches'] ?? [], $method);
                 return;
             }
             if ($state !== 'verified' || !empty($status['mismatches'])) {
@@ -150,6 +153,7 @@ final class migration_recovery {
 
             $DB->update_record('course_migrator', [
                 'id' => $record->id,
+                'transfer_method' => $method,
                 'verification_status' => 'success',
                 'verification_message' => 'Destination confirmed the course restore and all seven metadata counts.',
                 'verification_details' => json_encode($status['source_counts'], JSON_INVALID_UTF8_SUBSTITUTE),
@@ -282,7 +286,7 @@ final class migration_recovery {
     }
 
     private static function stage(\stdClass $record, \stdClass $course, array $snapshot, string $shortname, array $counts): string {
-        global $CFG;
+        global $CFG, $DB;
 
         $filename = $record->mbz_filename;
         $files = get_file_storage()->get_area_files(
@@ -307,6 +311,7 @@ final class migration_recovery {
                 throw new \RuntimeException('Could not copy the saved Moodle backup.');
             }
             $transport = new sftp_transport(migration_settings::sftp());
+            $DB->set_field('course_migrator', 'transfer_method', 'sftp', ['id' => $record->id]);
             $transfer = $transport->upload($localfile);
             $snapshot += [
                 'source' => ['moodle_url' => $CFG->wwwroot, 'course_id' => (int)$course->id,
@@ -343,7 +348,7 @@ final class migration_recovery {
         return true;
     }
 
-    public static function record_unverified(int $id, array $course, array $comparison): void {
+    public static function record_unverified(int $id, array $course, array $comparison, string $method = 'https'): void {
         global $DB;
 
         if ((int)($course['id'] ?? 0) <= 1) {
@@ -368,6 +373,7 @@ final class migration_recovery {
             'destination_course_fullname' => $course['fullname'] ?? null,
             'destination_course_shortname' => $course['shortname'] ?? null,
             'destination_status' => 'success',
+            'transfer_method' => $method,
             'destination_message' => 'Destination restored the course.',
             'verification_status' => 'failed',
             'verification_message' => 'Destination verification failed. Origin course retained.'

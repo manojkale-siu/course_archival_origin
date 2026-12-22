@@ -40,7 +40,41 @@ function xmldb_local_coursemigrator_origin_install(): void {
         }
     }
 
+    local_coursemigrator_origin_backfill_transfer_methods();
     \local_coursemigrator_origin\custom_menu::add();
+}
+
+/**
+ * Identify existing SFTP submissions from the saved transfer descriptor.
+ */
+function local_coursemigrator_origin_backfill_transfer_methods(): void {
+    global $DB;
+
+    $lastid = 0;
+    while ($records = $DB->get_records_select(
+        'course_migrator',
+        'id > :lastid AND transfer_method = :method AND source_snapshot IS NOT NULL',
+        ['lastid' => $lastid, 'method' => 'https'],
+        'id ASC',
+        'id, source_snapshot',
+        0,
+        500
+    )) {
+        $ids = [];
+        foreach ($records as $record) {
+            $lastid = (int)$record->id;
+            $snapshot = json_decode($record->source_snapshot, true);
+            $transfer = $snapshot['transfer'] ?? [];
+            if (($transfer['protocol'] ?? '') === 'sftp'
+                    && is_string($transfer['id'] ?? null) && preg_match('/\A[a-f0-9]{32}\z/', $transfer['id'])) {
+                $ids[] = $lastid;
+            }
+        }
+        if ($ids) {
+            [$insql, $params] = $DB->get_in_or_equal($ids);
+            $DB->set_field_select('course_migrator', 'transfer_method', 'sftp', "id $insql", $params);
+        }
+    }
 }
 
 /**

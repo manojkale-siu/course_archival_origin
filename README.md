@@ -58,6 +58,8 @@ If the HTTPS restore response omits the Moodle Private files count, the report s
 
 In **Migration Report**, use **Migration status** to show records with any pending stage, any error stage, or either. The report shows 30 records per page and applies the selected filter to CSV export.
 
+Origin stores the file transfer method in `course_migrator.transfer_method` (`https` or `sftp`). HTTPS POST is the default. If cron starts an eligible SFTP fallback, Origin records SFTP. Once Destination confirms the exact restore receipt, the field records the method used for that backup. The upgrade identifies older SFTP records from saved transfer descriptors. Older records without that evidence keep the HTTPS default.
+
 Moodle registers the following recovery tasks under **Site administration → Server → Scheduled tasks**. They scan every five minutes by default and queue independent ad hoc jobs for individual courses.
 
 1. **Queue pending Course Archival backups** resumes pending or failed backups that have no saved MBZ. Its per-course workers recheck Director approval and the requester's permissions before collecting statistics and saving the Moodle backup.

@@ -87,5 +87,16 @@ function xmldb_local_coursemigrator_origin_upgrade(int $oldversion): bool {
             array_merge($params, [$now]));
         upgrade_plugin_savepoint(true, 2026122002, 'local', 'coursemigrator_origin');
     }
+    if ($oldversion < 2026122202) {
+        $manager = $DB->get_manager();
+        $table = new xmldb_table('course_migrator');
+        $field = new xmldb_field('transfer_method', XMLDB_TYPE_CHAR, '8', null, XMLDB_NOTNULL, null, 'https', 'mbz_filename');
+        if (!$manager->field_exists($table, $field)) {
+            $manager->add_field($table, $field);
+        }
+        require_once(__DIR__ . '/install.php');
+        local_coursemigrator_origin_backfill_transfer_methods();
+        upgrade_plugin_savepoint(true, 2026122202, 'local', 'coursemigrator_origin');
+    }
     return true;
 }

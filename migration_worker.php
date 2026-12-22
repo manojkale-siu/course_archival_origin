@@ -109,6 +109,7 @@ function coursemigrator_run_backup(int $courseid, int $migrationid): array {
         $DB->update_record('course_migrator', [
             'id' => $migrationid,
             'source_snapshot' => $payload,
+            'transfer_method' => 'https',
             'destination_message' => 'Sending the backup to Destination via HTTPS.',
             'updated_at' => time(),
         ]);
