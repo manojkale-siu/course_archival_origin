@@ -312,8 +312,23 @@ class user_cleanup_cron extends \core\task\scheduled_task {
                             continue;
                         }
 
-                        // Moodle-supported user deletion API.
-                        delete_user($user);
+                        // Recheck the same enrolment rules immediately before removing the account.
+                        if ($DB->record_exists_sql(
+                            "SELECT 1 FROM {user_enrolments} ue
+                               JOIN {enrol} e ON e.id = ue.enrolid
+                              WHERE ue.userid = :userid AND ue.status = 0 AND e.status = 0",
+                            ['userid' => $user->id]
+                        )) {
+                            $this->log('PROTECTED: Skipping user with an active enrolment: ' . $user->username);
+                            $batchDeletionFailed = true;
+                            continue;
+                        }
+
+                        // Core removes account data and files in the user context and triggers user_deleted.
+                        $contextid = \context_user::instance((int)$user->id)->id;
+                        if (!delete_user($user)) {
+                            throw new \RuntimeException('Moodle did not delete the account.');
+                        }
 
                         // Verify that Moodle marked the account as deleted.
                         $remainingUser = $DB->get_record(
@@ -334,6 +349,14 @@ class user_cleanup_cron extends \core\task\scheduled_task {
 
                             $batchDeletionFailed = true;
                             continue;
+                        }
+
+                        $storage = get_file_storage();
+                        if (!$storage->is_area_empty($contextid, 'user', 'private', false, false)) {
+                            $storage->delete_area_files($contextid, 'user', 'private');
+                            if (!$storage->is_area_empty($contextid, 'user', 'private', false, false)) {
+                                throw new \RuntimeException('Private files remain in the deleted account.');
+                            }
                         }
 
                         $this->log(

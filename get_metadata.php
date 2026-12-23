@@ -162,7 +162,7 @@ try {
         $existing = $DB->get_record(
             $table,
             ['source_course_id' => $courseid],
-            'id',
+            'id, backup_status, mbz_filename, source_snapshot',
             IGNORE_MULTIPLE
         );
 
@@ -186,7 +186,10 @@ try {
 
             // Pass the complete, explicitly defined record directly to Moodle DML.
             // This ensures course_metadata_json is not dropped by column-key filtering.
-            $DB->update_record($table, (object)$recorddata);
+            // Keep saved backup statistics paired with the original backup.
+            if ($existing->backup_status !== 'success' && empty($existing->mbz_filename) && empty($existing->source_snapshot)) {
+                $DB->update_record($table, (object)$recorddata);
+            }
             $migrationid = (int)$existing->id;
             
             

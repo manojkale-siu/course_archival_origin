@@ -334,7 +334,6 @@ if ($download && $dateerror === '') {
                         $labels = [
                             'enrolled_users' => 'Enrolled Users',
                             'course_files' => 'Course Files',
-                            'students_private_files' => 'Students Private Files',
                             'activities' => 'Activities',
                             'attendance_activities' => 'Attendance Activities',
                             'attendance_sessions' => 'Attendance Sessions',
@@ -478,7 +477,6 @@ function format_course_metadata(?string $metadatajson): string {
     $labels = [
         'enrolled_users' => 'Enrolled Users',
         'course_files' => 'Course Files',
-        'students_private_files' => 'Students’ Private Files',
         'activities' => 'Activities',
         'attendance_activities' => 'Attendance Activities',
         'attendance_sessions' => 'Attendance Sessions',

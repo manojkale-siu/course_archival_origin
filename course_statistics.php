@@ -1,5 +1,5 @@
 <?php
-// Collect the seven archival course metrics.
+// Collect the six archival course metrics.
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -77,34 +77,7 @@ function get_course_metadata_counts(int $courseid): array {
     );
 
 
-    // 3. Private files belonging to users actively enrolled in this course. We are getting all the users files not just the students.
-    $privatefiles = (int)$DB->count_records_sql(
-        "SELECT COUNT(f.id)
-           FROM {files} f
-           JOIN {context} uc ON uc.id = f.contextid
-          WHERE uc.contextlevel = :usercontext
-            AND f.component = :component
-            AND f.filearea = :filearea
-            AND f.filename <> :directory
-            AND EXISTS (
-                SELECT 1
-                  FROM {user_enrolments} ue
-                  JOIN {enrol} e ON e.id = ue.enrolid
-                 WHERE ue.userid = uc.instanceid
-                   AND e.courseid = :courseid
-                   AND e.status = 0
-                   AND ue.status = 0
-            )",
-        [
-            'usercontext' => CONTEXT_USER,
-            'component' => 'user',
-            'filearea' => 'private',
-            'directory' => '.',
-            'courseid' => $courseid,
-        ]
-    );
-
-    // 4. Course activities excluding modules being deleted.
+    // 3. Course activities excluding modules being deleted.
     $activities = (int)$DB->count_records_sql(
         "SELECT COUNT(id)
            FROM {course_modules}
@@ -114,7 +87,7 @@ function get_course_metadata_counts(int $courseid): array {
         ['courseid' => $courseid]
     );
 
-    // 5. Attendance activity and session counts.
+    // 4. Attendance activity and session counts.
     $attendanceactivities = 0;
     $attendancesessions = 0;
 
@@ -133,7 +106,7 @@ function get_course_metadata_counts(int $courseid): array {
         );
     }
 
-    // 6. Feedback activities and submitted responses.
+    // 5. Feedback activities.
     $feedbackactivities = 0;
     // $feedbackresponses = 0;
 
@@ -155,7 +128,6 @@ function get_course_metadata_counts(int $courseid): array {
     return [
         'enrolled_users' => max(0, $enrolledusers),
         'course_files' => max(0, $coursefiles),
-        'students_private_files' => max(0, $privatefiles),
         'activities' => max(0, $activities),
         'attendance_activities' => max(0, $attendanceactivities),
         'attendance_sessions' => max(0, $attendancesessions),

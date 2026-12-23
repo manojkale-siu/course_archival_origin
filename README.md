@@ -26,7 +26,7 @@ Moodle registers **Course Migrator user cleanup** automatically. The implementat
 
 Each run appends timestamped entries to `logs/user_cleanup_cron.log` beside `public_html`. On layouts without a `public_html` ancestor, the task uses `logs` inside Moodle's data directory. The Moodle cron account needs write access to the log directory and file.
 
-The new scheduled task starts in dry-run mode. Review its output before disabling **Run user cleanup in dry-run mode** to allow account deletion.
+The scheduled task defaults to dry-run mode. Review its output before disabling **Run user cleanup in dry-run mode** to allow account deletion. Live cleanup protects site administrators and rechecks for active enrolments immediately before deletion. Moodle's account deletion API removes core account data and files stored in the user context. Origin checks the deleted account's Private files area and removes any remaining entries through Moodle's File API. Moodle's Data privacy workflow handles additional plugin data according to the site's settings and retention rules. [Moodle data privacy](https://docs.moodle.org/405/en/Data_privacy)
 
 ### Running cleanup manually
 
@@ -53,8 +53,9 @@ Saved connection settings take precedence over the legacy Moodle configuration. 
 
 ## Migration page and scheduled recovery
 
-On `migration.php`, **Backup Selected Courses** starts each approved course immediately. The page displays a popup with the success or error for each selected course. After a confirmed restore and seven matching metadata counts, Origin completes course and Recycle Bin cleanup. The Migration Report shows each stage and its messages.
-If the HTTPS restore response omits the Moodle Private files count, the report shows the restore as successful and verification as pending. The verification task checks all seven counts before cleanup.
+On `migration.php`, **Backup Selected Courses** starts each approved course immediately. The page displays the outcome for each selected course. Origin retains the source course until Destination confirms the restore and the required metadata counts match.
+
+Starting with Origin v1.4.7 and Destination v1.1.9, verification uses six counts: enrolled users, course files, activities, attendance activities, attendance sessions, and feedback activities. Account Private files are outside the standard course MBZ and are omitted from new backup metadata, Source Course Statistics, and the CSV statistics column. The upgrade preserves existing backup snapshots and report records. If cron rechecks an earlier restore, it uses the six course counts and updates the status normally.
 
 In **Migration Report**, use **Migration status** to show records with any pending stage, any error stage, or either. **Created from** and **Created to** filter by the migration record's creation date in your Moodle timezone. Either date can be left blank, and the selected dates are inclusive. The report shows 30 records per page and applies the same filters to CSV export.
 
@@ -64,7 +65,7 @@ Moodle registers the following recovery tasks under **Site administration → Se
 
 1. **Queue pending Course Archival backups** resumes pending or failed backups that have no saved MBZ. Its per-course workers recheck Director approval and the requester's permissions before collecting statistics and saving the Moodle backup.
 2. **Check Course Archival Destination status** checks for a matching restore only after the backup succeeds. It records confirmed restores and queues a separate SFTP transfer job when a retry is eligible. That job rechecks Destination and reuses the saved MBZ. A recent HTTPS timeout with no matching receipt gets a one-hour reconciliation window. A pending restore, an ambiguous receipt or a different completed backup stays in the report for reconciliation or review.
-3. **Verify Course Archival restores and finish cleanup** runs only after backup and Destination restore both succeed. It rechecks the restored course ID and seven metadata counts. For SFTP transfers it also waits for Destination to confirm the retained archive and for removal of the matching staging file. Verified courses then proceed to Origin course and Recycle Bin cleanup.
+3. **Verify Course Archival restores and finish cleanup** runs only after backup and Destination restore both succeed. It checks the restored course ID and the six counts against those saved with the backup. Origin accepts a Private files difference reported by an older Destination when it is the sole difference and the six saved counts are confirmed. SFTP recovery still requires a matching transfer and confirmation of the retained archive before clearing staging and proceeding to Origin course and Recycle Bin cleanup.
 4. **Course Migrator user cleanup** stays on its separate daily schedule and handles user accounts.
 
 The browser and cron jobs use a per-course lock. Courses advance by their own recorded statuses, so one course's failure does not block another. Existing queued backup and Destination jobs are picked up after the upgrade. Recovery activity is available in Moodle task logs and in `logs/migration_recovery_cron.log` beside `public_html` or under Moodle's data directory.
@@ -75,7 +76,7 @@ The browser and cron jobs use a per-course lock. Courses advance by their own re
 - **Ambiguous receipt.** Destination found more than one record for the same source and backup identity. Compare the matching Destination receipts and confirm which restore and archived MBZ are valid.
 - **Different backup.** Destination found a successful restore for the source course under a different backup identity. Compare that course and archive with the intended backup. The two receipt conflicts require review before retrying, since another restore could duplicate the course.
 - **Course files.** This is a count of Moodle database records in the course context and its descendants. Both sites exclude directory placeholders, the `backup/course` file area, and the generated combined PDFs and page images from Assign feedback. Moodle constructs the MBZ from file areas selected by its backup steps, such as resources and assignment submissions. Compare the grouped counts below with `files.xml` inside the saved MBZ. If files were missing from the MBZ, check the Origin file store and backup support for the affected activity. If the files are present in the MBZ, review the Destination restore logs and the affected activity's restore support.
-- **Moodle Private files.** This count comes from the accounts enrolled in the course. Their personal Private files area is outside the standard course MBZ. A mismatch retains the Origin course and requires a separate, authorized retention or migration decision for those files. [Moodle Private files](https://docs.moodle.org/405/en/Private_files)
+- **Moodle Private files.** Older verification messages may still list a Private files mismatch. Scheduled user cleanup removes account Private files when an eligible account is deleted. [Moodle Private files](https://docs.moodle.org/405/en/Private_files)
 
 Run this read-only comparison on both sites. Use each site's Moodle table prefix and the local course ID on each site.
 

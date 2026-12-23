@@ -8,6 +8,9 @@ use local_coursemigrator_origin\task\transfer_backup;
 defined('MOODLE_INTERNAL') || die();
 
 final class migration_recovery {
+    public const COURSE_METRICS = ['enrolled_users', 'course_files', 'activities',
+        'attendance_activities', 'attendance_sessions', 'feedback_activities'];
+
     public static function check_destination(int $id): void {
         self::with_course($id, 'Destination status', 'destination_message', static function ($record, $log): void {
             global $DB;
@@ -138,16 +141,27 @@ final class migration_recovery {
             [$status, $snapshot, $transferid] = self::status($record);
             $course = $status['course'] ?? [];
             $state = $status['state'] ?? 'unknown';
+            $counts = array_intersect_key(self::counts($record, $snapshot), array_flip(self::COURSE_METRICS));
             if ((int)($course['id'] ?? 0) !== (int)$record->destination_course_id
-                    || !self::counts_match(self::counts($record, $snapshot), $status['source_counts'] ?? [])) {
+                    || !self::counts_match($counts, $status['source_counts'] ?? [])) {
                 throw new \RuntimeException('Destination did not confirm the saved course and statistics. Origin course retained.');
             }
             $method = $transferid === '' ? 'https' : 'sftp';
-            if ($state === 'unverified') {
-                self::record_unverified((int)$record->id, $course, $status['mismatches'] ?? [], $method);
-                return;
+            $mismatches = $status['mismatches'] ?? [];
+            if (!is_array($mismatches)) {
+                throw new \RuntimeException('Destination returned invalid verification results. Origin course retained.');
             }
-            if ($state !== 'verified' || !empty($status['mismatches'])) {
+            if ($state === 'unverified') {
+                // Destination versions before 1.1.9 can report this account-level count.
+                $privateonly = array_keys($mismatches) === ['students_private_files'];
+                unset($mismatches['students_private_files']);
+                if (!$privateonly) {
+                    self::record_unverified((int)$record->id, $course, $mismatches, $method);
+                    return;
+                }
+                $state = 'verified';
+            }
+            if ($state !== 'verified' || $mismatches) {
                 throw new \RuntimeException('Destination verification is ' . $state . '. Origin course retained.');
             }
 
@@ -155,8 +169,8 @@ final class migration_recovery {
                 'id' => $record->id,
                 'transfer_method' => $method,
                 'verification_status' => 'success',
-                'verification_message' => 'Destination confirmed the course restore and all seven metadata counts.',
-                'verification_details' => json_encode($status['source_counts'], JSON_INVALID_UTF8_SUBSTITUTE),
+                'verification_message' => 'Destination confirmed the course restore and all required metadata counts.',
+                'verification_details' => json_encode($counts, JSON_INVALID_UTF8_SUBSTITUTE),
                 'error_message' => null,
                 'updated_at' => time(),
             ]);
@@ -338,8 +352,7 @@ final class migration_recovery {
     }
 
     private static function counts_match(array $first, array $second): bool {
-        foreach (['enrolled_users', 'course_files', 'students_private_files', 'activities',
-            'attendance_activities', 'attendance_sessions', 'feedback_activities'] as $key) {
+        foreach (self::COURSE_METRICS as $key) {
             $count = filter_var($first[$key] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
             if ($count === false || $count !== filter_var($second[$key] ?? null, FILTER_VALIDATE_INT)) {
                 return false;
@@ -362,8 +375,6 @@ final class migration_recovery {
                     . ($counts['destination'] ?? 'unknown') . ')';
                 if ($key === 'course_files') {
                     $guidance[] = 'Compare file counts by component and file area on both sites and review the saved MBZ file manifest.';
-                } else if ($key === 'students_private_files') {
-                    $guidance[] = 'Users’ Moodle Private files belong to their accounts and are outside a standard course backup.';
                 }
             }
         }
