@@ -56,7 +56,7 @@ Saved connection settings take precedence over the legacy Moodle configuration. 
 On `migration.php`, **Backup Selected Courses** starts each approved course immediately. The page displays a popup with the success or error for each selected course. After a confirmed restore and seven matching metadata counts, Origin completes course and Recycle Bin cleanup. The Migration Report shows each stage and its messages.
 If the HTTPS restore response omits the Moodle Private files count, the report shows the restore as successful and verification as pending. The verification task checks all seven counts before cleanup.
 
-In **Migration Report**, use **Migration status** to show records with any pending stage, any error stage, or either. The report shows 30 records per page and applies the selected filter to CSV export.
+In **Migration Report**, use **Migration status** to show records with any pending stage, any error stage, or either. **Created from** and **Created to** filter by the migration record's creation date in your Moodle timezone. Either date can be left blank, and the selected dates are inclusive. The report shows 30 records per page and applies the same filters to CSV export.
 
 Origin stores the file transfer method in `course_migrator.transfer_method` (`https` or `sftp`). HTTPS POST is the default. If cron starts an eligible SFTP fallback, Origin records SFTP. Once Destination confirms the exact restore receipt, the field records the method used for that backup. The upgrade identifies older SFTP records from saved transfer descriptors. Older records without that evidence keep the HTTPS default.
 

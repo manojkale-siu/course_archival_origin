@@ -91,6 +91,28 @@ $batch = optional_param('batch', '', PARAM_RAW_TRIMMED);
 $semester = optional_param('semester', '', PARAM_RAW_TRIMMED);
 $specialization = optional_param('specialization', '', PARAM_RAW_TRIMMED);
 $statusfilter = optional_param('statusfilter', '', PARAM_ALPHA);
+$datefrom = optional_param('datefrom', '', PARAM_RAW_TRIMMED);
+$dateto = optional_param('dateto', '', PARAM_RAW_TRIMMED);
+$dateerror = '';
+$dates = ['from' => null, 'to' => null];
+if ($datefrom !== '' || $dateto !== '') {
+    $timezone = core_date::get_user_timezone_object();
+    foreach (['from' => $datefrom, 'to' => $dateto] as $bound => $value) {
+        if ($value === '') {
+            continue;
+        }
+        $date = preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}\z/', $value)
+            ? DateTimeImmutable::createFromFormat('!Y-m-d', $value, $timezone) : false;
+        if (!$date || $date->format('Y-m-d') !== $value) {
+            $dateerror = 'reportdateinvalid';
+            break;
+        }
+        $dates[$bound] = $date;
+    }
+    if ($dates['from'] && $dates['to'] && $dates['from'] > $dates['to']) {
+        $dateerror = 'reportdaterangeinvalid';
+    }
+}
 $statusfilters = [
     '' => [],
     'pending' => ['pending'],
@@ -197,6 +219,20 @@ if ($statusfilters[$statusfilter]) {
     $where[] = '(' . implode(' OR ', $statusconditions) . ')';
 }
 
+if ($dateerror !== '') {
+    $where[] = '1 = 0';
+} else {
+    if ($dates['from']) {
+        $where[] = 'created_at >= :createdfrom';
+        $params['createdfrom'] = $dates['from']->getTimestamp();
+    }
+    if ($dates['to']) {
+        // Use the next local midnight to include the entire To date.
+        $where[] = 'created_at < :createdbefore';
+        $params['createdbefore'] = $dates['to']->modify('tomorrow')->getTimestamp();
+    }
+}
+
 $where_sql = empty($where)
     ? ''
     : 'WHERE ' . implode(' AND ', $where);
@@ -207,7 +243,7 @@ $where_sql = empty($where)
 
 $download = optional_param('download', 0, PARAM_BOOL);
 
-if ($download) {
+if ($download && $dateerror === '') {
     access::require_management();
     $batchsize = 500;
     $offset = 0;
@@ -659,15 +695,25 @@ echo $OUTPUT->header();
                 </div>
     
     
-                <div class="mt-3">
-                    <label for="statusfilter" class="form-label"><?= get_string('reportstatus', 'local_coursemigrator_origin') ?></label>
-                    <select id="statusfilter" name="statusfilter" class="form-select w-auto">
-                        <?php foreach (array_keys($statusfilters) as $value): ?>
-                            <option value="<?= s($value) ?>" <?= $statusfilter === $value ? 'selected' : '' ?>>
-                                <?= get_string('reportstatus' . ($value ?: 'all'), 'local_coursemigrator_origin') ?>
-                            </option>
-                        <?php endforeach; ?>
-                    </select>
+                <div class="row g-3 mt-2">
+                    <div class="col-md-4">
+                        <label for="statusfilter" class="form-label"><?= get_string('reportstatus', 'local_coursemigrator_origin') ?></label>
+                        <select id="statusfilter" name="statusfilter" class="form-select">
+                            <?php foreach (array_keys($statusfilters) as $value): ?>
+                                <option value="<?= s($value) ?>" <?= $statusfilter === $value ? 'selected' : '' ?>>
+                                    <?= get_string('reportstatus' . ($value ?: 'all'), 'local_coursemigrator_origin') ?>
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label for="datefrom" class="form-label"><?= get_string('reportdatefrom', 'local_coursemigrator_origin') ?></label>
+                        <input type="date" id="datefrom" name="datefrom" value="<?= s($datefrom) ?>" class="form-control">
+                    </div>
+                    <div class="col-md-4">
+                        <label for="dateto" class="form-label"><?= get_string('reportdateto', 'local_coursemigrator_origin') ?></label>
+                        <input type="date" id="dateto" name="dateto" value="<?= s($dateto) ?>" class="form-control">
+                    </div>
                 </div>
 
                 <!-- Buttons -->
@@ -698,7 +744,13 @@ echo $OUTPUT->header();
     
     </form>
 
-    <?php if (empty($records)): ?>
+    <?php if ($dateerror !== ''): ?>
+
+        <div class="alert alert-danger" role="alert">
+            <?= get_string($dateerror, 'local_coursemigrator_origin') ?>
+        </div>
+
+    <?php elseif (empty($records)): ?>
 
         <div class="alert alert-info">
             No course migration records found.
@@ -1003,6 +1055,8 @@ echo $OUTPUT->header();
                         'semester' => $semester,
                         'specialization' => $specialization,
                         'statusfilter' => $statusfilter,
+                        'datefrom' => $datefrom,
+                        'dateto' => $dateto,
                     ]);
                     
                     echo $OUTPUT->paging_bar(
