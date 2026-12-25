@@ -75,7 +75,7 @@ The browser and cron jobs use a per-course lock. Courses advance by their own re
 - **Source course or approval.** An approved course can be archived while hidden or under a hidden category. If the source course exists, check its individual approval or its current category path in Director Approval. A course moved out of an approved branch needs an approval that covers its new location.
 - **Ambiguous receipt.** Destination found more than one record for the same source and backup identity. Compare the matching Destination receipts and confirm which restore and archived MBZ are valid.
 - **Different backup.** Destination found a successful restore for the source course under a different backup identity. Compare that course and archive with the intended backup. The two receipt conflicts require review before retrying, since another restore could duplicate the course.
-- **Course files.** This is a count of Moodle database records in the course context and its descendants. Both sites exclude directory placeholders, the `backup/course` file area, and the generated combined PDFs and page images from Assign feedback. Moodle constructs the MBZ from file areas selected by its backup steps, such as resources and assignment submissions. Compare the grouped counts below with `files.xml` inside the saved MBZ. If files were missing from the MBZ, check the Origin file store and backup support for the affected activity. If the files are present in the MBZ, review the Destination restore logs and the affected activity's restore support.
+- **Course files.** This is a count of Moodle database records in the course context and its descendants. Both sites exclude directory placeholders, `backup/course`, and the Assign PDF feedback areas `combined` and `pages`. Starting with Origin v1.4.8 and Destination v1.1.10, the queries also exclude `assignfeedback_editpdf/partial`, an intermediate PDF area omitted from standard course backups. They still count `readonlypages` and original submission files. The new Origin rule applies when collecting statistics for a new backup. Earlier backups keep their saved expected counts. Compare the grouped counts below with `files.xml` inside the saved MBZ to distinguish files missing at backup from files missing after restore.
 - **Moodle Private files.** Older verification messages may still list a Private files mismatch. Scheduled user cleanup removes account Private files when an eligible account is deleted. [Moodle Private files](https://docs.moodle.org/405/en/Private_files)
 
 Run this read-only comparison on both sites. Use each site's Moodle table prefix and the local course ID on each site.
@@ -91,7 +91,7 @@ JOIN mdl_files f ON f.contextid = ctx.id
 WHERE root.contextlevel = 50
   AND root.instanceid = @course_id
   AND f.filename <> '.'
-  AND NOT (f.component = 'assignfeedback_editpdf' AND f.filearea IN ('combined', 'pages'))
+  AND NOT (f.component = 'assignfeedback_editpdf' AND f.filearea IN ('combined', 'pages', 'partial'))
   AND NOT (f.component = 'backup' AND f.filearea = 'course')
 GROUP BY f.component, f.filearea
 ORDER BY f.component, f.filearea;

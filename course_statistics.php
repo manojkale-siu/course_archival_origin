@@ -58,7 +58,7 @@ function get_course_metadata_counts(int $courseid): array {
             AND f.filename <> :directory
             AND NOT (
                 f.component = :editpdfcomponent
-                AND f.filearea IN (:combined, :pages)
+                AND f.filearea IN (:combined, :pages, :partial)
             )
             AND NOT (
                 f.component = :backupcomponent
@@ -71,6 +71,7 @@ function get_course_metadata_counts(int $courseid): array {
             'editpdfcomponent' => 'assignfeedback_editpdf',
             'combined' => 'combined',
             'pages' => 'pages',
+            'partial' => 'partial',
             'backupcomponent' => 'backup',
             'backuparea' => 'course',
         ]
