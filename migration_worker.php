@@ -75,7 +75,8 @@ function coursemigrator_create_backup(int $courseid, int $migrationid): array {
             'course' => ['fullname' => $course->fullname, 'shortname' => $course->shortname],
             'metadata_counts' => $counts,
             'hierarchy' => $hierarchy + ['path' => $path],
-            'backup' => ['filename' => $filename, 'created_at' => date('c'), 'files_included' => true, 'https_attempted_at' => null],
+            'backup' => ['filename' => $filename, 'created_at' => date('c'), 'files_included' => true,
+                'course_files_exclude_partial' => true, 'https_attempted_at' => null],
         ];
         $DB->update_record('course_migrator', [
             'id' => $migrationid,

@@ -151,14 +151,24 @@ final class migration_recovery {
             if (!is_array($mismatches)) {
                 throw new \RuntimeException('Destination returned invalid verification results. Origin course retained.');
             }
+            $recounted = false;
+            $savedfilecount = $counts['course_files'];
             if ($state === 'unverified') {
                 // Destination versions before 1.1.9 can report this account-level count.
                 $privateonly = array_keys($mismatches) === ['students_private_files'];
                 unset($mismatches['students_private_files']);
-                if (!$privateonly) {
+                if (!$privateonly && array_keys($mismatches) === ['course_files']) {
+                    $refreshed = self::refresh_legacy_file_counts($record, $snapshot, $counts, $mismatches['course_files']);
+                    if ($refreshed !== null) {
+                        $counts = $refreshed;
+                        $recounted = true;
+                    }
+                }
+                if (!$privateonly && !$recounted) {
                     self::record_unverified((int)$record->id, $course, $mismatches, $method);
                     return;
                 }
+                $mismatches = [];
                 $state = 'verified';
             }
             if ($state !== 'verified' || $mismatches) {
@@ -169,7 +179,10 @@ final class migration_recovery {
                 'id' => $record->id,
                 'transfer_method' => $method,
                 'verification_status' => 'success',
-                'verification_message' => 'Destination confirmed the course restore and all required metadata counts.',
+                'verification_message' => $recounted
+                    ? 'Destination confirmed the restore. Recounted Origin course files after excluding intermediate assignment PDFs ('
+                        . $savedfilecount . ' → ' . $counts['course_files'] . '). All required counts match.'
+                    : 'Destination confirmed the course restore and all required metadata counts.',
                 'verification_details' => json_encode($counts, JSON_INVALID_UTF8_SUBSTITUTE),
                 'error_message' => null,
                 'updated_at' => time(),
@@ -359,6 +372,33 @@ final class migration_recovery {
             }
         }
         return true;
+    }
+
+    /** Reconcile counts saved before intermediate assignment PDFs were excluded. */
+    private static function refresh_legacy_file_counts(\stdClass $record, array $snapshot, array $saved, $difference): ?array {
+        global $DB;
+
+        if (!empty($snapshot['backup']['course_files_exclude_partial']) || !is_array($difference)) {
+            return null;
+        }
+        $oldcount = (int)$saved['course_files'];
+        $reported = filter_var($difference['source'] ?? null, FILTER_VALIDATE_INT);
+        $restored = filter_var($difference['destination'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+        $cutoff = strtotime((string)($snapshot['backup']['created_at'] ?? '')) ?: (int)$record->created_at;
+        $courseid = (int)$record->source_course_id;
+        if ($reported !== $oldcount || $restored === false || $restored >= $oldcount || $cutoff <= 0
+                || !$DB->record_exists('course', ['id' => $courseid])) {
+            return null;
+        }
+
+        require_once(__DIR__ . '/../course_statistics.php');
+        if (coursemigrator_count_legacy_partial_files($courseid, $cutoff) !== $oldcount - $restored) {
+            return null;
+        }
+        $expected = $saved;
+        $expected['course_files'] = $restored;
+        $refreshed = get_course_metadata_counts($courseid);
+        return self::counts_match($expected, $refreshed) ? $refreshed : null;
     }
 
     public static function record_unverified(int $id, array $course, array $comparison, string $method = 'https'): void {

@@ -3,6 +3,31 @@
 
 defined('MOODLE_INTERNAL') || die();
 
+/** Count intermediate assignment PDFs that already existed at the backup cutoff. */
+function coursemigrator_count_legacy_partial_files(int $courseid, int $cutoff): int {
+    global $DB;
+
+    $context = context_course::instance($courseid);
+    return (int)$DB->count_records_sql(
+        "SELECT COUNT(f.id)
+           FROM {files} f
+           JOIN {context} ctx ON ctx.id = f.contextid
+          WHERE (ctx.id = :contextid OR ctx.path LIKE :contextpath)
+            AND f.filename <> :directory
+            AND f.component = :component AND f.filearea = :filearea
+            AND f.timecreated <= :cutoffcreated AND f.timemodified <= :cutoffmodified",
+        [
+            'contextid' => $context->id,
+            'contextpath' => $context->path . '/%',
+            'directory' => '.',
+            'component' => 'assignfeedback_editpdf',
+            'filearea' => 'partial',
+            'cutoffcreated' => $cutoff,
+            'cutoffmodified' => $cutoff,
+        ]
+    );
+}
+
 function get_course_metadata_counts(int $courseid): array {
     global $DB;
 
