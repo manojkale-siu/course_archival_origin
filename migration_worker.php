@@ -212,12 +212,6 @@ function coursemigrator_finish_cleanup(int $courseid, int $migrationid, string $
             : 'Course could not be permanently deleted from the Recycle Bin.',
         'updated_at' => time(),
     ];
-    if ($deleted && $record->user_cleanup_status === 'pending') {
-        $updates += [
-            'user_cleanup_status' => 'skipped',
-            'user_cleanup_message' => 'User cleanup is handled by the separate scheduled task.',
-        ];
-    }
     $DB->update_record('course_migrator', $updates);
     $success = $deleted && $recycledeleted && !empty($cleanup['temp_cleanup']['success']);
     return [

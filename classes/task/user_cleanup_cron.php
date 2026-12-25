@@ -7,6 +7,9 @@ defined('MOODLE_INTERNAL') || die();
 
 class user_cleanup_cron extends \core\task\scheduled_task {
     private string $logfile;
+    private const READY = "user_cleanup_status IN ('pending', 'skipped')
+        AND backup_status = 'success' AND destination_status = 'success' AND verification_status = 'success'
+        AND course_cleanup_status = 'success' AND recyclebin_cleanup_status = 'success'";
 
     public function get_name(): string {
         return get_string('taskusercleanup', 'local_coursemigrator_origin');
@@ -101,14 +104,13 @@ class user_cleanup_cron extends \core\task\scheduled_task {
             $records = $DB->get_records_sql(
                 "SELECT MIN(id) AS id, program, batch
                    FROM {course_migrator}
-                  WHERE user_cleanup_status = :status
+                  WHERE " . self::READY . "
                   GROUP BY program, batch
-                  ORDER BY MIN(id) ASC",
-                ['status' => 'skipped']
+                  ORDER BY MIN(id) ASC"
             );
 
             if (empty($records)) {
-                $this->log('No skipped program/batch combinations found.');
+                $this->log('No program and batch combinations are ready for user cleanup.');
                 return;
             }
 
@@ -235,6 +237,11 @@ class user_cleanup_cron extends \core\task\scheduled_task {
                   ORDER BY u.id ASC";
 
             try {
+                $ready = $DB->get_records_select('course_migrator', 'program = :program AND batch = :batch AND ' . self::READY,
+                    ['program' => $record->program, 'batch' => $record->batch], 'id ASC', 'id');
+                if (!$ready) {
+                    continue;
+                }
                 $users = $DB->get_records_sql(
                     $sql,
                     [
@@ -261,7 +268,6 @@ class user_cleanup_cron extends \core\task\scheduled_task {
 
                 if (empty($users)) {
                     $this->log('No matching unenrolled users found.');
-                    continue;
                 }
 
                 $this->log('Matching unenrolled users: ' . count($users));
@@ -396,15 +402,7 @@ class user_cleanup_cron extends \core\task\scheduled_task {
                     continue;
                 }
 
-                if ($batchDeleted === 0) {
-                    $this->log(
-                        'STATUS UNCHANGED: No users were deleted in live mode.'
-                    );
-                    continue;
-                }
-
-                // Step 6: Mark all matching skipped records successful.
-                // This occurs only after all candidates were processed successfully.
+                // Mark only the eligible records selected before processing the batch.
                 try {
 
                     $cleanupMessage = sprintf(
@@ -415,33 +413,14 @@ class user_cleanup_cron extends \core\task\scheduled_task {
                         $batch
                     );
 
-                    $DB->set_field_select(
-                        'course_migrator',
-                        'user_cleanup_status',
-                        'success',
-                        'program = :program
-                         AND batch = :batch
-                         AND user_cleanup_status = :status',
-                        [
-                            'program' => $program,
-                            'batch' => $batch,
-                            'status' => 'skipped',
-                        ]
-                    );
-
-                    $DB->set_field_select(
-                        'course_migrator',
-                        'user_cleanup_message',
-                        $cleanupMessage,
-                        'program = :program
-                         AND batch = :batch
-                         AND user_cleanup_status = :status',
-                        [
-                            'program' => $program,
-                            'batch' => $batch,
-                            'status' => 'success',
-                        ]
-                    );
+                    foreach ($ready as $migration) {
+                        $DB->update_record('course_migrator', [
+                            'id' => $migration->id,
+                            'user_cleanup_status' => 'success',
+                            'user_cleanup_message' => $cleanupMessage,
+                            'updated_at' => time(),
+                        ]);
+                    }
 
                     $totalSuccessfulBatches++;
 
