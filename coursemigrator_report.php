@@ -116,6 +116,10 @@ if ($datefrom !== '' || $dateto !== '') {
 $statusfilters = [
     '' => [],
     'pending' => ['pending'],
+    'success' => ['success'],
+    'skipped' => ['skipped'],
+    'failed' => ['failed'],
+    'error' => ['error'],
     'errors' => ['failed', 'error'],
     'attention' => ['pending', 'failed', 'error'],
 ];
