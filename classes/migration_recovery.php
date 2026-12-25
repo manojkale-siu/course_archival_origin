@@ -24,7 +24,9 @@ final class migration_recovery {
             $course = $status['course'] ?? [];
             $matchedidentity = ($status['matched_restore_identity'] ?? false) === true;
             if ($matchedidentity && !self::counts_match(self::counts($record, $snapshot), $status['source_counts'] ?? [])) {
-                self::destination_review((int)$record->id, 'Destination status: ambiguous. The matching course receipt has different saved statistics.');
+                $conflict = !empty($status['matched_other_backup']) ? 'different_backup' : 'ambiguous';
+                self::destination_review((int)$record->id, 'Destination status: ' . $conflict
+                    . '. The matching course receipt has different saved statistics.');
                 return;
             }
             if (in_array($state, ['verified', 'unverified'], true) && (int)($course['id'] ?? 0) > 1) {
@@ -44,24 +46,16 @@ final class migration_recovery {
                 return;
             }
 
-            if ($state === 'ambiguous') {
-                self::destination_review((int)$record->id, 'Destination status: ambiguous. Multiple restore records match this backup. '
-                    . 'Review the matching receipts in the Destination report before retrying.');
-                return;
-            }
-            if ($state === 'different_backup') {
-                self::destination_review((int)$record->id, 'Destination status: different_backup. The source course was restored '
-                    . 'from a different backup. Review that Destination course and its archive before retrying.');
-                return;
-            }
-
-            $plan = self::retry_plan($record, $snapshot, $transferid, $state);
+            $plan = self::retry_plan($record, $snapshot, $transferid, $status);
             if ($plan !== '') {
                 if (!self::source_for_retry($record, $log)) {
                     return;
                 }
                 self::note($record->id, 'destination_message', 'Destination status: ' . $state . '. SFTP recovery is eligible.');
                 migration_queue::queue_stage_job(new transfer_backup(), (int)$record->id);
+            } else if (in_array($state, ['ambiguous', 'different_backup'], true)) {
+                self::destination_review((int)$record->id, 'Destination status: ' . $state
+                    . '. Review the matching course, receipts and archived backup in Destination.');
             } else {
                 self::note($record->id, 'destination_message', 'Destination status: ' . $state
                     . '. Waiting for confirmation or review.');
@@ -77,7 +71,7 @@ final class migration_recovery {
                 return;
             }
             [$status, $snapshot, $transferid] = self::status($record);
-            $plan = self::retry_plan($record, $snapshot, $transferid, $status['state'] ?? 'unknown');
+            $plan = self::retry_plan($record, $snapshot, $transferid, $status);
             if ($plan === '') {
                 $log->write('Destination no longer qualifies for an SFTP retry.');
                 return;
@@ -96,6 +90,10 @@ final class migration_recovery {
                 $payload = (string)$record->source_snapshot;
             } else {
                 $shortname = $snapshot['course']['shortname'] ?? $record->source_course_shortname;
+                if ($plan === 'conflict') {
+                    $snapshot['backup']['conflict_retry'] = true;
+                    $snapshot['backup']['filename'] = $record->mbz_filename;
+                }
                 if ($plan === 'rename') {
                     $suffix = migration_settings::institute_shortname();
                     if ($suffix === '') {
@@ -153,6 +151,10 @@ final class migration_recovery {
                     || !self::counts_match($counts, $status['source_counts'] ?? [])) {
                 throw new \RuntimeException('Destination did not confirm the saved course and statistics. Origin course retained.');
             }
+            $matchedother = ($status['matched_other_backup'] ?? false) === true;
+            if ($matchedother && ($status['archive_retained'] ?? false) !== true) {
+                throw new \RuntimeException('Destination did not confirm the archive for the matching restore. Origin course retained.');
+            }
             $method = $transferid === '' ? 'https' : 'sftp';
             $mismatches = $status['mismatches'] ?? [];
             if (!is_array($mismatches)) {
@@ -194,7 +196,7 @@ final class migration_recovery {
                 'error_message' => null,
                 'updated_at' => time(),
             ]);
-            if ($transferid !== '' && !sftp_transport::cleanup_acknowledged($transferid, $status)) {
+            if ($transferid !== '' && !$matchedother && !sftp_transport::cleanup_acknowledged($transferid, $status)) {
                 self::note($record->id, 'course_cleanup_message',
                     'Waiting for the Destination archive check or SFTP staging cleanup.');
                 $log->write('SFTP staging cleanup is pending. Origin course retained.');
@@ -299,9 +301,23 @@ final class migration_recovery {
         return [$status, $snapshot, $transferid];
     }
 
-    private static function retry_plan(\stdClass $record, array $snapshot, string $transferid, string $state): string {
+    private static function retry_plan(\stdClass $record, array $snapshot, string $transferid, array $status): string {
+        $state = $status['state'] ?? 'unknown';
+        if (in_array($state, ['ambiguous', 'different_backup'], true)) {
+            if (($status['retry_allowed'] ?? false) !== true) {
+                return '';
+            }
+            if (empty($snapshot['backup']['conflict_retry'])) {
+                return 'conflict';
+            }
+            // An interrupted submission can reuse the existing SFTP ID if Destination has no receipt for it.
+            return ($status['receipt_missing'] ?? false) === true && isset($snapshot['transfer']['id']) ? 'staged' : '';
+        }
         if (!in_array($state, ['not_found', 'failed'], true)) {
             return '';
+        }
+        if (!empty($snapshot['backup']['conflict_retry'])) {
+            return $state === 'not_found' && isset($snapshot['transfer']['id']) ? 'staged' : '';
         }
         $error = strtolower((string)$record->error_message);
         if (strpos($error, 'shortname') !== false && strpos($error, 'already exists on the destination') !== false) {
