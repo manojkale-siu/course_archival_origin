@@ -837,18 +837,20 @@ echo $OUTPUT->header();
                         <!-- Destination Course -->
                         <td>
 
-                            <?php if (!empty($record->destination_course_fullname)): ?>
+                            <?php if (!empty($record->destination_course_fullname) || (int)$record->destination_course_id > 1): ?>
 
-                                <strong>
-                                    <?php echo s($record->destination_course_fullname); ?>
-                                </strong>
-
-                                <br>
+                                <?php if (!empty($record->destination_course_fullname)): ?>
+                                    <strong><?= s($record->destination_course_fullname) ?></strong><br>
+                                <?php endif; ?>
 
                                 <small class="text-muted">
-                                    <?php echo s($record->destination_course_shortname); ?>
-                                    <br>
-                                    ID: <?php echo (int)$record->destination_course_id; ?>
+                                    <?php if (!empty($record->destination_course_shortname)): ?>
+                                        <?= s($record->destination_course_shortname) ?><br>
+                                    <?php endif; ?>
+                                    <?php if ((int)$record->destination_course_id > 1): ?>
+                                        ID: <?= html_writer::link(new moodle_url('https://lmsarchive.siu.edu.in/course/view.php',
+                                            ['id' => (int)$record->destination_course_id]), (string)(int)$record->destination_course_id) ?>
+                                    <?php endif; ?>
                                 </small>
 
                             <?php else: ?>
