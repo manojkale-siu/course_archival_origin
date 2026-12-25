@@ -849,7 +849,8 @@ echo $OUTPUT->header();
                                     <?php endif; ?>
                                     <?php if ((int)$record->destination_course_id > 1): ?>
                                         ID: <?= html_writer::link(new moodle_url('https://lmsarchive.siu.edu.in/course/view.php',
-                                            ['id' => (int)$record->destination_course_id]), (string)(int)$record->destination_course_id) ?>
+                                            ['id' => (int)$record->destination_course_id]), (string)(int)$record->destination_course_id,
+                                            ['target' => '_blank', 'rel' => 'noopener noreferrer']) ?>
                                     <?php endif; ?>
                                 </small>
 
