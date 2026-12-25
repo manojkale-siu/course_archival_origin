@@ -22,6 +22,11 @@ final class migration_recovery {
             $state = $status['state'] ?? 'unknown';
             $log->write('Destination status: ' . $state . '.');
             $course = $status['course'] ?? [];
+            $matchedidentity = ($status['matched_restore_identity'] ?? false) === true;
+            if ($matchedidentity && !self::counts_match(self::counts($record, $snapshot), $status['source_counts'] ?? [])) {
+                self::destination_review((int)$record->id, 'Destination status: ambiguous. The matching course receipt has different saved statistics.');
+                return;
+            }
             if (in_array($state, ['verified', 'unverified'], true) && (int)($course['id'] ?? 0) > 1) {
                 $DB->update_record('course_migrator', [
                     'id' => $record->id,
@@ -30,7 +35,9 @@ final class migration_recovery {
                     'destination_course_shortname' => $course['shortname'] ?? null,
                     'destination_status' => 'success',
                     'transfer_method' => $transferid === '' ? 'https' : 'sftp',
-                    'destination_message' => 'Destination restore confirmed by cron.',
+                    'destination_message' => $matchedidentity
+                        ? 'Destination restore confirmed by matching the course shortname and category hierarchy.'
+                        : 'Destination restore confirmed by cron.',
                     'error_message' => null,
                     'updated_at' => time(),
                 ]);
@@ -273,11 +280,18 @@ final class migration_recovery {
         if ($transferid === '' && preg_match('/SFTP transfer ID: ([a-f0-9]{32})\b/i', (string)$record->error_message, $match)) {
             $transferid = strtolower($match[1]);
         }
+        $hierarchy = $snapshot['hierarchy'] ?? [];
+        $expected = [];
+        foreach (['institute', 'program', 'batch', 'semester', 'specialization'] as $level) {
+            $expected[] = trim((string)($hierarchy[$level] ?? $record->{$level} ?? ''));
+        }
         $status = destination_client::status([
             'source_url' => $snapshot['source']['moodle_url'] ?? $CFG->wwwroot,
             'source_course_id' => (int)$record->source_course_id,
             'filename' => $record->mbz_filename,
             'transfer_id' => $transferid,
+            'expected_shortname' => $snapshot['course']['shortname'] ?? $record->source_course_shortname,
+            'expected_hierarchy' => json_encode($expected, JSON_THROW_ON_ERROR),
         ]);
         if ($transferid !== '' && isset($status['course']['id']) && ($status['transfer_id'] ?? null) !== $transferid) {
             throw new \RuntimeException('Destination returned a different SFTP transfer ID.');
